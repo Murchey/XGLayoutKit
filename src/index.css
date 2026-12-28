@@ -1,0 +1,75 @@
+@import "tailwindcss";
+@import "@heroui/styles";
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: #090b12;
+  color: #eef2ff;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  cursor: pointer;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.app-bg {
+  background:
+    radial-gradient(900px 420px at 85% -10%, rgba(34, 211, 238, 0.12), transparent 60%),
+    radial-gradient(800px 420px at 10% 110%, rgba(124, 58, 237, 0.16), transparent 60%),
+    #090b12;
+}
+
+.glass-card {
+  background: rgba(17, 20, 34, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.14);
+  backdrop-filter: blur(10px);
+}
+
+.kbd-key {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 52px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.05));
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  color: #f8fafc;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.12s ease;
+  user-select: none;
+}
+.kbd-key:hover {
+  border-color: rgba(129, 140, 248, 0.65);
+  background: linear-gradient(180deg, rgba(129, 140, 248, 0.22), rgba(99, 102, 241, 0.1));
+}
+.kbd-key[data-selected="true"] {
+  border-color: #818cf8;
+  box-shadow: 0 0 0 2px rgba(129, 140, 248, 0.35);
+  background: linear-gradient(180deg, rgba(129, 140, 248, 0.34), rgba(99, 102, 241, 0.16));
+}
+.kbd-key--ghost {
+  background: rgba(255, 255, 255, 0.03);
+}

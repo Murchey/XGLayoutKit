@@ -1,0 +1,32 @@
+appId: me.ximei.xglayoutkit
+productName: XGLayoutKit
+copyright: Copyright © 2026 XGLayoutKit Contributors
+directories:
+  output: release
+  buildResources: build
+asar: true
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icon.ico
+  - build/icon.png
+  - package.json
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: XGLayoutKit
+  artifactName: XGLayoutKit-Setup-${version}.${ext}
+portable:
+  artifactName: XGLayoutKit-${version}-portable.${ext}

@@ -1,0 +1,46 @@
+{
+  "name": "xglayoutkit",
+  "productName": "XGLayoutKit",
+  "version": "0.1.0",
+  "private": true,
+  "description": "XimeGboard 布局与手势配置编辑器（xime.yaml / xime.custom.yaml）",
+  "author": "XGLayoutKit Contributors",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "cli": "tsx cli/xglk.ts",
+    "electron": "electron .",
+    "electron:dev": "node scripts/electron-dev.mjs",
+    "package:electron": "npm run build && electron-builder --win",
+    "icons": "node scripts/gen-icons.mjs",
+    "sync-base": "node scripts/sync-base.mjs"
+  },
+  "dependencies": {
+    "@heroui/react": "^3.2.9",
+    "@heroui/styles": "^3.2.9",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "yaml": "^2.9.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "jsdom": "^29.1.1",
+    "sharp": "^0.35.6",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  }
+}
