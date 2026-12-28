@@ -14,6 +14,9 @@ export default defineConfig({
     port: 5173,
     strictPort: false,
     open: false,
+    watch: {
+      ignored: ['**/.devtmp/**', '**/release/**', '**/dist/**', '**/build/**'],
+    },
   },
   test: {
     environment: 'node',

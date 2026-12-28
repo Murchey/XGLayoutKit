@@ -43,6 +43,39 @@ const HEX_COLOR_FIELDS = [
   'keyboard_bg_color_dark',
 ]
 
+const SCHEME_COLOR_FIELDS = [
+  ...HEX_COLOR_FIELDS,
+  'primary_color',
+  'primary_color_dark',
+  'candidate_selected_text_color',
+  'candidate_selected_text_color_dark',
+  'candidate_selected_bg_color',
+  'candidate_selected_bg_color_dark',
+]
+
+const BACKGROUND_FIELDS = new Set([
+  'type', 'color', 'color_dark', 'colors', 'colors_dark', 'angle', 'src', 'src_dark', 'fit',
+  'overlay_alpha', 'overlay_alpha_dark', 'offset_x', 'offset_y', 'mask_blur_radius',
+])
+
+const COLOR_SCHEME_FIELDS = new Set([
+  'name', 'primary_color', 'primary_color_dark',
+  'keyboard_bg_color', 'key_bg_color', 'key_bg_color_dark',
+  'special_key_bg_color', 'special_key_bg_color_dark',
+  'candidate_bar_bg_color', 'candidate_bar_bg_color_dark',
+  'key_text_color', 'key_text_color_dark',
+  'candidate_text_color', 'candidate_text_color_dark',
+  'candidate_selected_text_color', 'candidate_selected_text_color_dark',
+  'candidate_selected_bg_color', 'candidate_selected_bg_color_dark',
+  'keyboard_background', 'key_background', 'candidate_bar_background',
+  'dynamic_color',
+])
+
+const KEY_GLOBAL_FIELDS = new Set([
+  'corner_radius', 'spacing_x', 'spacing_y', 'alpha', 'alpha_dark', 'rim',
+  'background_image', 'background_image_dark', 'background_image_special', 'background_image_special_dark',
+])
+
 function isHexLike(v: any): boolean {
   if (typeof v === 'number') return Number.isFinite(v) && v >= 0
   if (typeof v === 'string') return HEX_RE.test(v.trim())
@@ -77,6 +110,52 @@ export function validateConfig(config: any): ValidationResult {
   const validateColor = (v: any, path: string, label: string) => {
     if (v === undefined) return
     if (!isHexLike(v)) add('error', path, 'color-format', `${label} 需为 0xRRGGBB / 0xAARRGGBB 形式`)
+  }
+
+  const validateBackground = (bg: any, path: string, label: string) => {
+    if (bg === undefined) return
+    if (!isPlainObject(bg)) {
+      add('error', path, 'type', `${label} 必须是对象（solid / gradient / image）`)
+      return
+    }
+    for (const k of Object.keys(bg)) {
+      if (!BACKGROUND_FIELDS.has(k)) add('warning', `${path}/${k}`, 'unknown-field', `${label} 含未知字段 ${k}`)
+    }
+    const type = bg.type ?? 'solid'
+    if (!['solid', 'gradient', 'image'].includes(type)) {
+      add('warning', `${path}/type`, 'enum', `${label}.type 只支持 solid / gradient / image`)
+      return
+    }
+    if (type === 'solid') {
+      if (bg.color !== undefined) validateColor(bg.color, `${path}/color`, `${label}.color`)
+      if (bg.color_dark !== undefined) validateColor(bg.color_dark, `${path}/color_dark`, `${label}.color_dark`)
+      if (bg.color === undefined) add('hint', `${path}/color`, 'required-hint', `${label} 为 solid 但未设置 color`)
+    } else if (type === 'gradient') {
+      if (!Array.isArray(bg.colors) || bg.colors.length < 2) {
+        add('warning', `${path}/colors`, 'required', `${label} 渐变背景需要至少 2 个 colors 断点（否则回退纯色）`)
+      } else {
+        bg.colors.forEach((c: any, i: number) => validateColor(c, `${path}/colors/${i}`, '渐变断点'))
+      }
+      if (bg.colors_dark !== undefined) {
+        if (!Array.isArray(bg.colors_dark)) add('warning', `${path}/colors_dark`, 'type', 'colors_dark 应为数组')
+        else bg.colors_dark.forEach((c: any, i: number) => validateColor(c, `${path}/colors_dark/${i}`, '暗色渐变断点'))
+      }
+      if (bg.angle !== undefined && typeof bg.angle !== 'number') add('warning', `${path}/angle`, 'type', 'angle 应为数字（角度制）')
+    } else {
+      if (typeof bg.src !== 'string' || !bg.src.trim()) add('warning', `${path}/src`, 'required', `${label} 图片背景需要 src 路径`)
+      if (bg.src_dark !== undefined && typeof bg.src_dark !== 'string') add('warning', `${path}/src_dark`, 'type', 'src_dark 应为字符串')
+      if (bg.fit !== undefined && !['cover', 'contain', 'fill', 'fit_width', 'fit_height', 'none'].includes(String(bg.fit))) {
+        add('warning', `${path}/fit`, 'enum', 'fit 只支持 cover / contain / fill / fit_width / fit_height / none')
+      }
+    }
+    for (const k of ['overlay_alpha', 'overlay_alpha_dark', 'offset_x', 'offset_y']) {
+      if (bg[k] !== undefined && (typeof bg[k] !== 'number' || bg[k] < 0 || bg[k] > 1)) {
+        add('warning', `${path}/${k}`, 'range', `${k} 应为 0..1 的数字`)
+      }
+    }
+    if (bg.mask_blur_radius !== undefined && (typeof bg.mask_blur_radius !== 'number' || !Number.isInteger(bg.mask_blur_radius) || bg.mask_blur_radius < 0)) {
+      add('warning', `${path}/mask_blur_radius`, 'range', 'mask_blur_radius 应为非负整数（像素）')
+    }
   }
 
   // ── metadata ──
@@ -126,6 +205,9 @@ export function validateConfig(config: any): ValidationResult {
           add('error', '/style/color_scheme', 'type', 'color_scheme 应为字符串或 { light, dark }')
         }
       }
+      if (st.inherit_default_color_schemes !== undefined && typeof st.inherit_default_color_schemes !== 'boolean') {
+        add('warning', '/style/inherit_default_color_schemes', 'type', 'inherit_default_color_schemes 应为布尔值')
+      }
     }
   }
 
@@ -133,35 +215,33 @@ export function validateConfig(config: any): ValidationResult {
   if (config.color_schemes !== undefined) {
     if (!isPlainObject(config.color_schemes)) add('error', '/color_schemes', 'type', 'color_schemes 必须是对象')
     else {
+      const declaredIds = Object.keys(config.color_schemes).filter((id) => isPlainObject(config.color_schemes[id]))
       for (const [id, entry] of Object.entries(config.color_schemes)) {
         const p = `/color_schemes/${id}`
         if (!isPlainObject(entry)) {
           add('error', p, 'type', '配色方案条目必须是对象')
           continue
         }
-        for (const f of HEX_COLOR_FIELDS) {
-          if (entry[f] !== undefined) validateColor(entry[f], `${p}/${f}`, f)
+        for (const k of Object.keys(entry)) {
+          if (!COLOR_SCHEME_FIELDS.has(k)) add('warning', `${p}/${k}`, 'unknown-field', `未知配色字段 ${k}（XimeGboard 会忽略）`)
         }
-        if (entry.keyboard_background !== undefined) {
-          const bg = entry.keyboard_background
-          if (!isPlainObject(bg)) add('error', `${p}/keyboard_background`, 'type', 'background 必须是对象')
-          else {
-            const type = bg.type ?? 'solid'
-            if (!['solid', 'gradient', 'image'].includes(type)) add('warning', `${p}/keyboard_background/type`, 'enum', 'background.type 只支持 solid / gradient / image')
-            if (type === 'gradient') {
-              if (!Array.isArray(bg.colors) || bg.colors.length === 0) add('warning', `${p}/keyboard_background/colors`, 'required', '渐变背景需要 colors 数组')
-              else bg.colors.forEach((c: any, i: number) => validateColor(c, `${p}/keyboard_background/colors/${i}`, '渐变断点'))
-              if (bg.colors_dark !== undefined) {
-                if (!Array.isArray(bg.colors_dark)) add('warning', `${p}/keyboard_background/colors_dark`, 'type', 'colors_dark 应为数组')
-                else bg.colors_dark.forEach((c: any, i: number) => validateColor(c, `${p}/keyboard_background/colors_dark/${i}`, '暗色渐变断点'))
-              }
-            } else if (type === 'image') {
-              if (typeof bg.src !== 'string' || !bg.src) add('warning', `${p}/keyboard_background/src`, 'required', '图片背景需要 src 路径')
-            } else if (bg.color !== undefined) {
-              validateColor(bg.color, `${p}/keyboard_background/color`, '背景色')
-            }
-          }
+        for (const f of SCHEME_COLOR_FIELDS) {
+          if (entry[f] !== undefined && entry[f] !== null) validateColor(entry[f], `${p}/${f}`, f)
         }
+        if (entry.name !== undefined && typeof entry.name !== 'string') add('warning', `${p}/name`, 'type', 'name 应为字符串')
+        if (entry.dynamic_color !== undefined && typeof entry.dynamic_color !== 'boolean') add('warning', `${p}/dynamic_color`, 'type', 'dynamic_color 应为布尔值')
+        validateBackground(entry.keyboard_background, `${p}/keyboard_background`, '键盘背景 keyboard_background')
+        validateBackground(entry.key_background, `${p}/key_background`, '按键背景 key_background')
+        validateBackground(entry.candidate_bar_background, `${p}/candidate_bar_background`, '候选栏背景 candidate_bar_background')
+      }
+      const inherit = config.style?.inherit_default_color_schemes === true
+      if (declaredIds.length > 0 && !inherit) {
+        add(
+          'warning',
+          '/style/inherit_default_color_schemes',
+          'color-scheme-scope',
+          `xime.custom.yaml 声明了 color_schemes（${declaredIds.join(', ')}）且未开启 style.inherit_default_color_schemes: true，XimeGboard 的主题列表将只显示这些配色（内置主题不可选）`,
+        )
       }
     }
   }
@@ -205,15 +285,56 @@ export function validateConfig(config: any): ValidationResult {
   if (kb.key !== undefined) {
     if (!isPlainObject(kb.key)) add('error', '/keyboard/key', 'type', 'keyboard.key 必须是对象')
     else {
-      for (const f of ['corner_radius', 'spacing_x', 'spacing_y']) {
-        const v = kb.key[f]
-        if (v !== undefined && (typeof v !== 'number' || !Number.isFinite(v) || v < 0)) {
-          add('warning', `/keyboard/key/${f}`, 'type', `${f} 应为非负数字`)
+      for (const [sub, val] of Object.entries(kb.key)) {
+        if (sub === 'background_image' || sub === 'background_image_dark' || sub === 'background_image_special' || sub === 'background_image_special_dark') {
+          if (typeof val !== 'string') add('warning', `/keyboard/key/${sub}`, 'type', `${sub} 应为图片路径字符串（相对 rime/，九宫格 .9.png 或普通图片）`)
+          continue
+        }
+        if (sub === 'alpha' || sub === 'alpha_dark') {
+          if (typeof val !== 'number' || val < 10 || val > 100) add('warning', `/keyboard/key/${sub}`, 'range', `${sub} 应为 10..100 的整数（键帽不透明度 %）`)
+          continue
+        }
+        if (sub === 'rim') {
+          if (typeof val !== 'number' || val < 0 || val > 1) add('warning', `/keyboard/key/${sub}`, 'range', 'rim 应为 0..1 的数字（玻璃高光边强度）')
+          continue
+        }
+        if (sub === 'corner_radius' || sub === 'spacing_x' || sub === 'spacing_y') {
+          if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) add('warning', `/keyboard/key/${sub}`, 'type', `${sub} 应为非负数字`)
+          continue
+        }
+        if (!isPlainObject(val)) {
+          add('warning', `/keyboard/key/${sub}`, 'type', `键盘覆盖项 ${sub} 应为对象（corner_radius / spacing_x / spacing_y）`)
+          continue
+        }
+        for (const ok of Object.keys(val)) {
+          if (!['corner_radius', 'spacing_x', 'spacing_y'].includes(ok)) {
+            add('warning', `/keyboard/key/${sub}/${ok}`, 'unknown-field', `键盘覆盖项含未知字段 ${ok}`)
+          } else if (typeof val[ok] !== 'number' || !Number.isFinite(val[ok]) || val[ok] < 0) {
+            add('warning', `/keyboard/key/${sub}/${ok}`, 'type', `${ok} 应为非负数字`)
+          }
         }
       }
-      for (const [sub, ov] of Object.entries(kb.key)) {
-        if (['corner_radius', 'spacing_x', 'spacing_y'].includes(sub)) continue
-        if (!isPlainObject(ov)) add('warning', `/keyboard/key/${sub}`, 'type', '键盘覆盖项应为对象')
+    }
+  }
+  if (kb.background !== undefined) {
+    if (!isPlainObject(kb.background)) add('error', '/keyboard/background', 'type', 'keyboard.background 必须是对象（玻璃底板参数）')
+    else {
+      for (const k of Object.keys(kb.background)) {
+        if (!['alpha', 'alpha_dark', 'blur_radius', 'corner_radius'].includes(k)) {
+          add('warning', `/keyboard/background/${k}`, 'unknown-field', `keyboard.background 含未知字段 ${k}`)
+        }
+      }
+      if (kb.background.alpha !== undefined && (typeof kb.background.alpha !== 'number' || kb.background.alpha < 0 || kb.background.alpha > 100)) {
+        add('warning', '/keyboard/background/alpha', 'range', 'alpha 应为 0..100 的整数（底板不透明度 %）')
+      }
+      if (kb.background.alpha_dark !== undefined && (typeof kb.background.alpha_dark !== 'number' || kb.background.alpha_dark < 0 || kb.background.alpha_dark > 100)) {
+        add('warning', '/keyboard/background/alpha_dark', 'range', 'alpha_dark 应为 0..100 的整数')
+      }
+      if (kb.background.blur_radius !== undefined && (typeof kb.background.blur_radius !== 'number' || kb.background.blur_radius < 0 || kb.background.blur_radius > 150)) {
+        add('warning', '/keyboard/background/blur_radius', 'range', 'blur_radius 应为 0..150 的整数')
+      }
+      if (kb.background.corner_radius !== undefined && (typeof kb.background.corner_radius !== 'number' || kb.background.corner_radius < 0 || kb.background.corner_radius > 96)) {
+        add('warning', '/keyboard/background/corner_radius', 'range', 'corner_radius 应为 0..96 的整数')
       }
     }
   }
@@ -475,6 +596,15 @@ export function validateConfig(config: any): ValidationResult {
         }
         for (const f of ['sound', 'icon']) {
           if (binding[f] !== undefined && typeof binding[f] !== 'string') add('warning', `${kp}/${f}`, 'type', `${f} 应为字符串`)
+        }
+        if (typeof binding.sound === 'string' && binding.sound.trim()) {
+          const snd = binding.sound.trim()
+          const builtin = ['standard', 'delete', 'space', 'enter', 'none', 'touch', 'mechanical']
+          if (!builtin.includes(snd.toLowerCase())) {
+            if (snd.startsWith('/')) add('warning', `${kp}/sound`, 'sound-path', '自定义音效路径必须是相对 rime/ 的路径（如 sounds/click.ogg），绝对路径会被忽略')
+            else if (snd.split(/[\\/]/).some((part) => part === '..')) add('warning', `${kp}/sound`, 'sound-path', '自定义音效路径不允许包含 ..')
+            else if (!/\.(ogg|wav|mp3)$/i.test(snd)) add('warning', `${kp}/sound`, 'sound-ext', '自定义音效建议使用 .ogg / .wav / .mp3 文件（单个 ≤256KB、时长 ≤2 秒）')
+          }
         }
         for (const slot of SLOTS) {
           if (binding[slot] === undefined) continue

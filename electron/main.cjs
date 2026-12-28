@@ -97,13 +97,24 @@ ipcMain.handle('xglk:saveProject', async (_event, yaml, file) => {
 })
 
 ipcMain.handle('xglk:exportFile', async (_event, defaultName, content) => {
+  const isBinary = content instanceof Uint8Array || Buffer.isBuffer(content)
+  const filters = isBinary
+    ? [{ name: 'XimeGboard 布局包', extensions: ['xly'] }, ...YAML_FILTERS]
+    : YAML_FILTERS
   const res = await dialog.showSaveDialog({
-    title: '导出 YAML',
-    defaultPath: defaultName || 'xime.custom.yaml',
-    filters: YAML_FILTERS,
+    title: isBinary ? '导出 XLY 布局包' : '导出 YAML',
+    defaultPath: defaultName || (isBinary ? 'xime-layout.xly' : 'xime.custom.yaml'),
+    filters,
   })
   if (res.canceled || !res.filePath) return null
-  writeAtomic(res.filePath, String(content ?? ''))
+  if (isBinary) {
+    fs.mkdirSync(path.dirname(res.filePath), { recursive: true })
+    const tmp = `${res.filePath}.tmp-${process.pid}-${Date.now()}`
+    fs.writeFileSync(tmp, Buffer.from(content))
+    fs.renameSync(tmp, res.filePath)
+  } else {
+    writeAtomic(res.filePath, String(content ?? ''))
+  }
   return { file: res.filePath }
 })
 

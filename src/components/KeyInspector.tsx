@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { Button, Chip, Disclosure, Label } from '@heroui/react'
 import {
   COMMON_SYMBOLS,
+  BUILTIN_SOUNDS,
   GESTURE_SLOTS,
+  normalizeAssetPath,
   analyzeKeySymbols,
   getKeyBinding,
   isPlainObject,
@@ -15,7 +17,8 @@ import type { ConfigOp } from '../core/pointer'
 import { formatColorHex, parseColorNumber } from '../lib/color'
 import { ActionForm } from './ActionForm'
 import { LongPressEditor } from './LongPressEditor'
-import { CommitInput, SectionTitle, cx } from './common'
+import { CommitInput, SectionTitle, SelectField, cx } from './common'
+import { isAudioAsset } from '../lib/assets'
 
 interface Props {
   config: any
@@ -24,6 +27,7 @@ interface Props {
   onClose: () => void
   dispatch: (ops: ConfigOp[]) => void
   toast: (msg: string) => void
+  assetUrls: Record<string, string>
 }
 
 const SLOT_LABELS: Record<string, string> = {
@@ -37,7 +41,8 @@ const SLOT_LABELS: Record<string, string> = {
 
 const COLOR_BINDING_FIELDS = ['background', 'background_dark', 'text_color', 'text_color_dark'] as const
 
-export function KeyInspector({ config, section, keyId, onClose, dispatch, toast }: Props) {
+export function KeyInspector({ config, section, keyId, onClose, dispatch, toast, assetUrls }: Props) {
+  const soundAssets = Object.keys(assetUrls).filter((p) => p.startsWith('sounds/'))
   const binding = getKeyBinding(config, section, keyId)
   const symbol = analyzeKeySymbols(binding)
   const initialSymbol = symbol.swipeSymbol ?? symbol.longPressSymbol ?? ''
@@ -318,19 +323,53 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast 
                     />
                   </div>
                 ))}
-                <div>
-                  <div className="mb-1 text-[11px] text-slate-400">音效 sound</div>
-                  <CommitInput
-                    value={binding.sound ?? ''}
-                    placeholder="标准 / delete / none / 路径"
-                    onCommit={(v) => {
-                      const next = { ...binding }
-                      if (v.trim() === '') delete next.sound
-                      else next.sound = v.trim()
-                      setBinding(next)
-                      return true
-                    }}
-                  />
+                <div className="col-span-2 rounded-lg border border-white/10 bg-white/[0.03] p-2.5">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-400">按键音效 sound</span>
+                    {typeof binding.sound === 'string' && isAudioAsset(binding.sound) && assetUrls[normalizeAssetPath(binding.sound) ?? ''] ? (
+                      <audio controls src={assetUrls[normalizeAssetPath(binding.sound) ?? '']} className="h-6 w-40" preload="none" />
+                    ) : null}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <SelectField
+                      value={binding.sound ?? '__default'}
+                      options={[
+                        { id: '__default', label: '内置默认（按按键 id）' },
+                        ...BUILTIN_SOUNDS.map((n) => ({ id: n, label: `${n}` })),
+                        { id: 'none', label: 'none · 静音' },
+                        ...soundAssets.map((p) => ({ id: p, label: p })),
+                        ...(typeof binding.sound === 'string' &&
+                        binding.sound &&
+                        !(BUILTIN_SOUNDS as readonly string[]).includes(binding.sound) &&
+                        binding.sound !== 'none' &&
+                        !soundAssets.includes(binding.sound)
+                          ? [{ id: binding.sound, label: binding.sound }]
+                          : []),
+                      ]}
+                      onChange={(v) => {
+                        const next = { ...binding }
+                        if (v === '__default') delete next.sound
+                        else next.sound = v
+                        setBinding(next)
+                      }}
+                      ariaLabel="按键音效"
+                    />
+                    <CommitInput
+                      value={binding.sound ?? ''}
+                      placeholder="sounds/click.ogg 或 none"
+                      inputClassName="font-mono text-xs"
+                      onCommit={(v) => {
+                        const next = { ...binding }
+                        if (v.trim() === '') delete next.sound
+                        else next.sound = v.trim()
+                        setBinding(next)
+                        return true
+                      }}
+                    />
+                  </div>
+                  <div className="mt-1 text-[10px] text-slate-500">
+                    内置名 standard / delete / space / enter、none 静音，或相对 rime/ 的音频路径（sounds/…，单文件 ≤256KB、≤2 秒）；自定义音频可在「外观与元数据 → 资源文件」添加。
+                  </div>
                 </div>
                 <div>
                   <div className="mb-1 text-[11px] text-slate-400">图标 icon</div>

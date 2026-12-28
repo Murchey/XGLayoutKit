@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Chip, Tabs, TextArea } from '@heroui/react'
 import logoUrl from './assets/logo.svg'
-import { APP_VERSION, TARGET_APP, TARGET_CONSTRAINT, TARGET_VERSION } from './core'
+import { APP_VERSION, TARGET_APP, TARGET_CONSTRAINT, TARGET_VERSION, buildXly, defaultXlyFileName, normalizeAssetPath, readXly } from './core'
 import {
   applyOps,
   buildTemplate,
@@ -27,6 +27,15 @@ import { ValidationPanel } from './components/ValidationPanel'
 import { TemplateModal } from './components/TemplateModal'
 import { cx } from './components/common'
 import { electronBridge } from './lib/electron'
+import {
+  buildAssetUrls,
+  deleteStoredAsset,
+  guessMime,
+  loadStoredAssets,
+  storeAsset,
+  suggestAssetPath,
+  type AssetMap,
+} from './lib/assets'
 
 const STORAGE_KEY = 'xglk.autosave.v1'
 type TabKey = 'layout' | 'appearance' | 'yaml' | 'validation'
@@ -60,14 +69,22 @@ function loadInitial(): Snapshot {
   return freshDefault()
 }
 
-function downloadText(filename: string, text: string) {
-  const blob = new Blob([text], { type: 'text/yaml;charset=utf-8' })
+function downloadBlob(filename: string, blob: Blob) {
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = filename
   a.click()
   URL.revokeObjectURL(url)
+}
+
+function downloadText(filename: string, text: string) {
+  downloadBlob(filename, new Blob([text], { type: 'text/yaml;charset=utf-8' }))
+}
+
+function downloadBytes(filename: string, bytes: Uint8Array, mime = 'application/zip') {
+  const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+  downloadBlob(filename, new Blob([copy], { type: mime }))
 }
 
 export default function App() {
@@ -82,16 +99,97 @@ export default function App() {
   const [showTemplates, setShowTemplates] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [projectFile, setProjectFile] = useState<string | null>(null)
+  const [previewDark, setPreviewDark] = useState<boolean>(() => Number(initial.doc?.style?.dark_mode ?? 2) !== 0)
+  const [previewTablet, setPreviewTablet] = useState<boolean>(false)
+  const [assets, setAssets] = useState<AssetMap>({})
+  const [assetUrls, setAssetUrls] = useState<Record<string, string>>({})
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const bridge = electronBridge()
-
-  const validation = useMemo(() => validateConfig(doc), [doc])
-  const sections = useMemo(() => listSections(doc), [doc])
-  const symbolWarnings = validation.warnings.filter((w) => w.code === 'symbol-mismatch')
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
   }, [])
+
+  // 载入 IndexedDB 中的布局包资源（themes/fonts/sounds）
+  useEffect(() => {
+    let alive = true
+    void loadStoredAssets().then((map) => {
+      if (alive && Object.keys(map).length) setAssets((prev) => ({ ...map, ...prev }))
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  // 资源字节 → 对象 URL（预览 / 字体 / 音效试听）
+  useEffect(() => {
+    const urls = buildAssetUrls(assets)
+    setAssetUrls(urls)
+    return () => {
+      for (const u of Object.values(urls)) URL.revokeObjectURL(u)
+    }
+  }, [assets])
+
+  const putAsset = useCallback((path: string, mime: string, bytes: Uint8Array) => {
+    const entry = { path, mime, bytes }
+    setAssets((prev) => ({ ...prev, [path]: entry }))
+    void storeAsset(entry)
+  }, [])
+
+  const onAddAssetFiles = useCallback(
+    async (files: File[]) => {
+      let added = 0
+      let skipped = 0
+      for (const f of files) {
+        try {
+          const buf = new Uint8Array(await f.arrayBuffer())
+          const path = suggestAssetPath(f.name, buf)
+          if (!path || !normalizeAssetPath(path)) {
+            skipped += 1
+            continue
+          }
+          putAsset(path, guessMime(path), buf)
+          added += 1
+        } catch {
+          skipped += 1
+        }
+      }
+      showToast(`已添加资源 ${added} 个${skipped ? `，跳过不支持的文件 ${skipped} 个` : ''}`)
+    },
+    [putAsset, showToast],
+  )
+
+  const onPickAssetFile = useCallback(
+    async (file: File, desiredPath?: string): Promise<string | null> => {
+      try {
+        const norm = normalizeAssetPath(desiredPath || `themes/${file.name}`)
+        if (!norm || !norm.startsWith('themes/')) return null
+        const buf = new Uint8Array(await file.arrayBuffer())
+        putAsset(norm, file.type || guessMime(norm), buf)
+        return norm
+      } catch {
+        return null
+      }
+    },
+    [putAsset],
+  )
+
+  const onRemoveAsset = useCallback(
+    (path: string) => {
+      setAssets((prev) => {
+        const next = { ...prev }
+        delete next[path]
+        return next
+      })
+      void deleteStoredAsset(path)
+      showToast(`已移除资源：${path}`)
+    },
+    [showToast],
+  )
+
+  const validation = useMemo(() => validateConfig(doc), [doc])
+  const sections = useMemo(() => listSections(doc), [doc])
+  const symbolWarnings = validation.warnings.filter((w) => w.code === 'symbol-mismatch')
 
   useEffect(() => {
     if (!toast) return
@@ -197,17 +295,53 @@ export default function App() {
     [showToast],
   )
 
+  const importConfigDoc = useCallback(
+    (rawConfig: any, label: string) => {
+      let cfg: any = rawConfig
+      let merged = false
+      const partial = !isPlainObject(cfg.keyboard) || !isPlainObject(cfg.keyboard?.qwerty)
+      if (partial) {
+        cfg = mergeConfigs(parseBaseConfig(), cfg)
+        merged = true
+      }
+      setDoc(cfg)
+      setYamlText(stringifyConfigYaml(cfg))
+      setYamlError(null)
+      setTemplateId('import')
+      setSection(defaultSectionForConfig(cfg))
+      setSelectedKey(null)
+      setTab('layout')
+      showToast(`已导入 ${label}${merged ? '（检测为局部自定义，已与内置基座合并为完整配置）' : ''}`)
+      return cfg
+    },
+    [showToast],
+  )
+
   const handleImportFile = useCallback(
     async (file: File | null | undefined) => {
       if (!file) return
       try {
+        const name = file.name.toLowerCase()
+        if (name.endsWith('.xly') || name.endsWith('.zip')) {
+          const buf = new Uint8Array(await file.arrayBuffer())
+          const res = readXly(buf)
+          importConfigDoc(res.config, file.name)
+          let importedAssets = 0
+          for (const [path, bytes] of res.assets) {
+            putAsset(path, guessMime(path), bytes)
+            importedAssets += 1
+          }
+          if (importedAssets) showToast(`已导入 XLY：配置 + ${importedAssets} 个资源（themes/fonts/sounds）`)
+          if (res.warnings.length) showToast(`XLY 已导入，含 ${res.warnings.length} 条资源提示（详见控制台/校验）`)
+          return
+        }
         const text = await file.text()
         importText(text, file.name)
       } catch (e: any) {
-        showToast(`读取失败：${e?.message ?? e}`)
+        showToast(`导入失败：${e?.message ?? e}`)
       }
     },
-    [importText, showToast],
+    [importConfigDoc, importText, putAsset, showToast],
   )
 
   const exportYaml = useCallback(
@@ -229,6 +363,33 @@ export default function App() {
     },
     [bridge, doc, showToast],
   )
+
+  const exportXly = useCallback(async () => {
+    try {
+      // 只打包 XimeGboard 布局包白名单目录下的资源
+      const entries: Array<[string, Uint8Array]> = []
+      for (const [path, entry] of Object.entries(assets)) {
+        if (path.startsWith('themes/') || path.startsWith('fonts/') || path.startsWith('sounds/')) {
+          entries.push([path, entry.bytes])
+        }
+      }
+      const yaml = stringifyConfigYaml(doc)
+      const built = buildXly(yaml, entries)
+      let baseName = 'xime-layout'
+      if (projectFile) baseName = projectFile.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.ya?ml$/i, '') || baseName
+      const filename = defaultXlyFileName(baseName)
+      if (bridge) {
+        const res = await bridge.exportFile(filename, built.bytes)
+        if (res?.file) showToast(`已导出 XLY：${res.file}（${built.entries.length} 项${built.warnings.length ? `，${built.warnings.length} 条提示` : ''}）`)
+      } else {
+        downloadBytes(filename, built.bytes, 'application/zip')
+        showToast(`已导出 ${filename}（${built.entries.length} 项${built.warnings.length ? `，${built.warnings.length} 条提示` : ''}）`)
+      }
+      if (built.warnings.length) console.warn('XLY 导出提示：', built.warnings)
+    } catch (e: any) {
+      showToast(`导出 XLY 失败：${e?.message ?? e}`)
+    }
+  }, [assets, bridge, doc, projectFile, showToast])
 
   const handleOpenProject = useCallback(async () => {
     if (!bridge) return
@@ -357,9 +518,11 @@ export default function App() {
           <Button size="sm" variant="secondary" onPress={() => setShowTemplates(true)}>
             模板
           </Button>
-          <Button size="sm" variant="secondary" onPress={() => fileInputRef.current?.click()}>
-            导入 YAML
-          </Button>
+          <span title="导入 xime.custom.yaml（局部自动合并基座）或 .xly 布局包（自动载入 themes/fonts/sounds 资源）">
+            <Button size="sm" variant="secondary" onPress={() => fileInputRef.current?.click()}>
+              导入 YAML / XLY
+            </Button>
+          </span>
           {bridge ? (
             <>
               <Button size="sm" variant="secondary" onPress={handleOpenProject}>
@@ -373,6 +536,11 @@ export default function App() {
           <Button size="sm" variant="primary" onPress={() => exportYaml(false)}>
             导出 YAML
           </Button>
+          <span title="打包为 XimeGboard 布局包 .xly（xime.custom.yaml + themes/fonts/sounds 资源）">
+            <Button size="sm" variant="secondary" onPress={exportXly}>
+              导出 XLY
+            </Button>
+          </span>
           <span title="仅导出相对 XimeGboard 1.5.0 内置基座的差异">
             <Button size="sm" variant="ghost" onPress={() => exportYaml(true)}>
               导出增量
@@ -381,7 +549,7 @@ export default function App() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".yaml,.yml,.txt"
+            accept=".yaml,.yml,.txt,.xly"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0]
@@ -480,11 +648,25 @@ export default function App() {
                 onSelect={setSelectedKey}
                 dispatch={dispatch}
                 toast={showToast}
+                previewDark={previewDark}
+                previewTablet={previewTablet}
+                onPreviewDark={setPreviewDark}
+                onPreviewTablet={setPreviewTablet}
+                assetUrls={assetUrls}
               />
             </Tabs.Panel>
 
             <Tabs.Panel id="appearance" className="min-h-0 flex-1 overflow-y-auto p-4">
-              <AppearancePanel config={doc} dispatch={dispatch} />
+              <AppearancePanel
+                config={doc}
+                dispatch={dispatch}
+                assets={assets}
+                assetUrls={assetUrls}
+                onAddAssetFiles={onAddAssetFiles}
+                onPickAssetFile={onPickAssetFile}
+                onRemoveAsset={onRemoveAsset}
+                toast={showToast}
+              />
             </Tabs.Panel>
 
             <Tabs.Panel id="yaml" className="min-h-0 flex-1 overflow-y-auto p-4">
@@ -542,6 +724,7 @@ export default function App() {
               onClose={() => setSelectedKey(null)}
               dispatch={dispatch}
               toast={showToast}
+              assetUrls={assetUrls}
             />
           </aside>
         ) : tab === 'layout' ? (

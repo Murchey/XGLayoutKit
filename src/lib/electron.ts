@@ -11,7 +11,7 @@ export interface XglkBridge {
   isElectron: true
   openProject: () => Promise<OpenResult | null>
   saveProject: (yaml: string, file?: string | null) => Promise<SaveResult | null>
-  exportFile: (defaultName: string, content: string) => Promise<SaveResult | null>
+  exportFile: (defaultName: string, content: string | Uint8Array) => Promise<SaveResult | null>
   openYamlFile: () => Promise<OpenResult | null>
   revealPath?: (file: string) => Promise<void>
 }

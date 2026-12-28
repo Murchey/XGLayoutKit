@@ -55,6 +55,13 @@ import {
   replaceRowsOp,
   setRowAlignOp,
   type ConfigOp,
+  resolveThemes,
+  BUILTIN_THEMES,
+  buildXly,
+  readXly,
+  defaultXlyFileName,
+  listSoundOverrides,
+  BUILTIN_SOUNDS,
 } from '../src/core/index'
 import { keyBindingPointer, rowsPointer } from '../src/core/layout'
 
@@ -163,6 +170,37 @@ function atomicWrite(file: string, content: string): void {
   const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
   fs.writeFileSync(tmp, content, 'utf8')
   fs.renameSync(tmp, file)
+}
+
+function atomicWriteBytes(file: string, content: Uint8Array): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  fs.writeFileSync(tmp, content)
+  fs.renameSync(tmp, file)
+}
+
+/** 扫描布局包资源目录（themes/ fonts/ sounds/），返回 posix 相对路径 → 字节。 */
+function collectXlyAssets(baseDir: string): Map<string, Uint8Array> {
+  const out = new Map<string, Uint8Array>()
+  const walk = (dir: string, relParts: string[]) => {
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue
+      const abs = path.join(dir, e.name)
+      const rel = [...relParts, e.name]
+      if (e.isDirectory()) walk(abs, rel)
+      else if (e.isFile()) out.set(rel.join('/'), new Uint8Array(fs.readFileSync(abs)))
+    }
+  }
+  for (const top of ['themes', 'fonts', 'sounds']) {
+    walk(path.join(baseDir, top), [top])
+  }
+  return out
 }
 
 function today(): string {
@@ -316,6 +354,36 @@ function coerceValue(raw: string, type: string): any {
   }
 }
 
+function isHexColorString(v: unknown): v is string {
+  return typeof v === 'string' && /^0[xX][0-9a-fA-F]{1,8}$/.test(v)
+}
+
+function isColorFieldName(name: string): boolean {
+  return (
+    name === 'color' ||
+    name === 'color_dark' ||
+    name === 'colors' ||
+    name === 'colors_dark' ||
+    /(^|_)color(_dark)?$/.test(name) ||
+    name === 'background' ||
+    name === 'background_dark' ||
+    name === 'text_color' ||
+    name === 'text_color_dark'
+  )
+}
+
+/** json/yaml 输入中的 "0xFFRRGGBB" 字符串在颜色字段上转为数字，避免 Kaml 按 Long 解析失败。 */
+function normalizeHexColors(value: any, field?: string): any {
+  if (Array.isArray(value)) return value.map((v) => normalizeHexColors(v, field))
+  if (value && typeof value === 'object') {
+    const out: Record<string, any> = {}
+    for (const [k, v] of Object.entries(value)) out[k] = normalizeHexColors(v, k)
+    return out
+  }
+  if (field && isColorFieldName(field) && isHexColorString(value)) return Number.parseInt(value.slice(2), 16)
+  return value
+}
+
 function buildActionFromFlags(args: Args, slot: string): any {
   const hasLabel = args.flags.label !== undefined
   const hasValue = args.flags.value !== undefined
@@ -393,6 +461,43 @@ function cmdTemplates(args: Args) {
       `目标宿主：${TARGET_APP} ${TARGET_CONSTRAINT}（当前 ${TARGET_VERSION}）`,
       '内置模板：',
       ...TEMPLATE_LIST.map((t) => `  - ${t.id}  ${t.name}\n      ${t.description}`),
+    ].join('\n'),
+  }
+}
+
+function cmdTheme(args: Args) {
+  const sub = args.pos[0] ?? 'list'
+  if (sub !== 'list') throw usageError('用法：xglk theme list <project> [--json]')
+  const ctx = loadProject(args.pos[1] ?? '')
+  const catalog = resolveThemes(ctx.config)
+  const cs = ctx.config?.style?.color_scheme
+  const selectedLight = typeof cs === 'string' ? cs : cs?.light ?? null
+  const selectedDark = typeof cs === 'string' ? cs : cs?.dark ?? null
+  const overrideIds = new Set(Object.keys(ctx.config?.color_schemes ?? {}))
+  const listed = new Set(catalog.themes.map((t) => t.id))
+  const builtinHidden = BUILTIN_THEMES.filter((t) => t.hidden && !listed.has(t.id)).map((t) => t.id)
+  const data = {
+    project: ctx.file,
+    selected: { light: selectedLight, dark: selectedDark },
+    scoped: catalog.scoped,
+    inheritedDefaults: ctx.config?.style?.inherit_default_color_schemes === true,
+    declaredColorSchemes: [...overrideIds],
+    themes: catalog.themes.map((t) => ({
+      id: t.id,
+      name: t.name,
+      custom: overrideIds.has(t.id),
+      dynamic: !!t.isDynamic,
+      hasBackground: !!t.keyboardBackground,
+      hasKeyBackground: !!t.keyBackground,
+    })),
+    hiddenBuiltin: builtinHidden,
+  }
+  return {
+    data,
+    human: [
+      `主题列表（${data.themes.length} 个；scoped=${data.scoped}）`,
+      `当前浅色：${selectedLight ?? '（未设置）'}；深色：${selectedDark ?? '（未设置）'}`,
+      ...data.themes.map((t) => `  - ${t.id}\t${t.name}${t.custom ? ' *' : ''}${t.dynamic ? ' (动态)' : ''}${t.hasBackground ? ' [背景]' : ''}`),
     ].join('\n'),
   }
 }
@@ -517,6 +622,8 @@ function cmdFormat(args: Args) {
 function cmdExport(args: Args) {
   const ctx = loadProject(args.pos[0] ?? '')
   const out = flagStr(args, 'out')
+  const format = (flagStr(args, 'format') ?? 'yaml').toLowerCase()
+  if (!['yaml', 'xly'].includes(format)) throw usageError('--format 只能是 yaml / xly')
   const wantDiff = !!args.flags.diff
   const dryRun = !!args.flags['dry-run']
   const cfg = structuredClone(ctx.config)
@@ -528,15 +635,43 @@ function cmdExport(args: Args) {
       modified_time: today(),
     }
   }
+  const v = validateConfig(ctx.config)
+  if (format === 'xly') {
+    if (wantDiff) throw usageError('--diff 仅适用于 yaml 导出')
+    if (out === '-') throw usageError('xly 为二进制格式，不能输出到 stdout')
+    const baseName = ctx.dir ? path.basename(ctx.dir) : path.basename(ctx.file).replace(/\.ya?ml$/i, '')
+    const outPath = out ? path.resolve(out) : path.join(ctx.dir, defaultXlyFileName(baseName || 'xglayoutkit-layout'))
+    const assetDir = flagStr(args, 'assets') ? path.resolve(flagStr(args, 'assets')!) : ctx.dir
+    const assets = collectXlyAssets(assetDir)
+    const yamlText = stringifyConfigYaml(cfg)
+    const built = buildXly(yamlText, assets)
+    if (!dryRun) atomicWriteBytes(outPath, built.bytes)
+    return {
+      data: {
+        out: dryRun ? null : outPath,
+        format: 'xly',
+        dryRun,
+        bytes: built.bytes.byteLength,
+        entries: built.entries,
+        assetCount: assets.size,
+        warnings: built.warnings,
+        validation: summaryValidation(v),
+      },
+      human: [
+        dryRun ? `（dry-run）将导出 XLY：${outPath}` : `已导出 XLY 布局包：${outPath}`,
+        `条目 ${built.entries.length} 个（含资源 ${assets.size} 个），${built.bytes.byteLength} 字节`,
+        ...built.warnings.map((w) => `  ⚠ ${w}`),
+      ].join('\n'),
+    }
+  }
   if (wantDiff && (out === undefined || out === '-')) {
     throw usageError('--diff 需要配合 --out <file> 使用')
   }
   const payload = wantDiff ? diffFromBase(parseBaseConfig(), cfg) : cfg
   const text = stringifyConfigYaml(payload)
-  const v = validateConfig(ctx.config)
   if (dryRun) {
     return {
-      data: { out: out ?? null, dryRun: true, diff: wantDiff, bytes: Buffer.byteLength(text), validation: summaryValidation(v), yaml: out === '-' ? text : undefined },
+      data: { out: out ?? null, format: 'yaml', dryRun: true, diff: wantDiff, bytes: Buffer.byteLength(text), validation: summaryValidation(v), yaml: out === '-' ? text : undefined },
       human: out === '-' ? text : `（dry-run）将输出 ${Buffer.byteLength(text)} 字节到 ${out ?? ctx.file}`,
     }
   }
@@ -551,19 +686,33 @@ function cmdExport(args: Args) {
     atomicWrite(ctx.file, text)
   }
   return {
-    data: { out: writtenTo, diff: wantDiff, bytes: Buffer.byteLength(text), validation: summaryValidation(v), yaml: out === '-' ? text : undefined },
+    data: { out: writtenTo, format: 'yaml', diff: wantDiff, bytes: Buffer.byteLength(text), validation: summaryValidation(v), yaml: out === '-' ? text : undefined },
     human: writtenTo ? `已导出：${writtenTo}（${Buffer.byteLength(text)} 字节）` : text,
   }
 }
 
 function cmdImport(args: Args) {
   const [src, target] = args.pos
-  if (!src || !target) throw usageError('用法：xglk import <yamlFile> <projectDir> [--merge-base] [--force]')
+  if (!src || !target) throw usageError('用法：xglk import <yamlFile|xlyFile> <projectDir> [--merge-base] [--force]')
   const ctx0 = projectPaths(target)
   if (fs.existsSync(ctx0.file) && !args.flags.force) {
     throw new CliError('already-exists', `目标已存在：${ctx0.file}（使用 --force 覆盖）`, 1)
   }
-  const imported = parseConfigText(readTextFile(path.resolve(src)), src)
+  const srcPath = path.resolve(src)
+  const raw = fs.readFileSync(srcPath)
+  const isZip = raw.length >= 4 && raw[0] === 0x50 && raw[1] === 0x4b
+  const isXly = src.toLowerCase().endsWith('.xly') || isZip
+  let imported: any
+  let assets = new Map<string, Uint8Array>()
+  let warnings: string[] = []
+  if (isXly) {
+    const r = readXly(new Uint8Array(raw))
+    imported = r.config
+    assets = r.assets
+    warnings = r.warnings
+  } else {
+    imported = parseConfigText(raw.toString('utf8'), src)
+  }
   const cfg = args.flags['merge-base'] ? mergeConfigs(parseBaseConfig(), imported) : imported
   const v = validateConfig(cfg)
   if (!v.valid) {
@@ -571,20 +720,45 @@ function cmdImport(args: Args) {
   }
   fs.mkdirSync(ctx0.dir, { recursive: true })
   atomicWrite(ctx0.file, stringifyConfigYaml(cfg))
+  for (const [rel, bytes] of assets) {
+    const dest = path.resolve(ctx0.dir, ...rel.split('/'))
+    if (!dest.startsWith(path.resolve(ctx0.dir) + path.sep)) {
+      throw new CliError('invalid-asset', `非法资源路径：${rel}`, 1)
+    }
+    atomicWriteBytes(dest, bytes)
+  }
   if (ctx0.metaFile) {
     const now = new Date().toISOString()
     atomicWrite(
       ctx0.metaFile,
       JSON.stringify(
-        { name: path.basename(ctx0.dir), template: args.flags['merge-base'] ? 'import+base' : 'import', target: `${TARGET_APP} ${TARGET_CONSTRAINT}`, createdAt: now, updatedAt: now, tool: `XGLayoutKit ${APP_VERSION}` },
+        {
+          name: path.basename(ctx0.dir),
+          template: isXly ? 'import-xly' : args.flags['merge-base'] ? 'import+base' : 'import',
+          target: `${TARGET_APP} ${TARGET_CONSTRAINT}`,
+          createdAt: now,
+          updatedAt: now,
+          tool: `XGLayoutKit ${APP_VERSION}`,
+        },
         null,
         2,
       ) + '\n',
     )
   }
   return {
-    data: { project: ctx0.file, source: path.resolve(src), mergeBase: !!args.flags['merge-base'], validation: summaryValidation(v) },
-    human: `已导入到：${ctx0.file}`,
+    data: {
+      project: ctx0.file,
+      source: srcPath,
+      format: isXly ? 'xly' : 'yaml',
+      mergeBase: !!args.flags['merge-base'],
+      assets: [...assets.keys()],
+      warnings,
+      validation: summaryValidation(v),
+    },
+    human: [
+      `已导入到：${ctx0.file}${isXly ? `（XLY 布局包，资源 ${assets.size} 个）` : ''}`,
+      ...warnings.map((w) => `  ⚠ ${w}`),
+    ].join('\n'),
   }
 }
 
@@ -611,7 +785,8 @@ function cmdSet(args: Args) {
   const rawValue = requireFlag(args, 'value')
   const type = flagStr(args, 'type') ?? 'auto'
   const tokens = pointerToTokens(key)
-  const value = coerceValue(expandArg(rawValue) ?? '', type)
+  const coerced = coerceValue(expandArg(rawValue) ?? '', type)
+  const value = type === 'string' ? coerced : normalizeHexColors(coerced, tokens[tokens.length - 1])
   const before = getAt(ctx.config, tokens)
   const next = setAt(ctx.config, tokens, value)
   const dryRun = !!args.flags['dry-run']
@@ -643,7 +818,18 @@ function cmdApply(args: Args) {
     throw usageError(`--ops 需要 JSON 数组：${e?.message ?? e}`)
   }
   if (!Array.isArray(ops)) throw usageError('--ops 必须是 JSON 数组')
-  const r = applyOps(ctx.config, ops)
+  const normalizedOps = ops.map((op: any) => {
+    if (!op || typeof op !== 'object' || op.value === undefined) return op
+    let last: string | undefined
+    try {
+      const t = pointerToTokens(String(op.path ?? ''))
+      last = t[t.length - 1]
+    } catch {
+      last = undefined
+    }
+    return { ...op, value: normalizeHexColors(op.value, last) }
+  })
+  const r = applyOps(ctx.config, normalizedOps)
   if (!r.ok) throw new CliError('apply-failed', r.error ?? 'ops 应用失败', 1)
   const dryRun = !!args.flags['dry-run']
   const res = finishMutation(ctx, ctx.config, r.doc, dryRun, { count: ops.length }, { strict: !!args.flags.strict })
@@ -797,6 +983,36 @@ function cmdKeys(args: Args) {
       const dryRun = !!args.flags['dry-run']
       const result = finishMutation(ctx, ctx.config, next, dryRun, { section, key, longPress: lp ?? null, binding: nextBinding }, { strict: !!args.flags.strict })
       return { data: result, human: `${dryRun ? '（dry-run）' : ''}已设置 ${section}.${key}.long_press` }
+    }
+    case 'set-sound': {
+      const ctx = loadProject(target ?? '')
+      const section = requireFlag(args, 'section')
+      const key = requireFlag(args, 'key')
+      if (!isPlainObject(ctx.config.keyboard?.[section])) throw notFound(`键盘段不存在：${section}`)
+      const existing = getKeyBinding(ctx.config, section, key) ?? {}
+      const nextBinding = { ...existing }
+      if (args.flags.clear) {
+        delete nextBinding.sound
+      } else {
+        const snd = flagStr(args, 'sound')
+        if (snd === undefined) throw usageError('需要 --sound <standard|delete|space|enter|none|sounds/xxx.ogg> 或 --clear')
+        if (snd.trim() === '') delete nextBinding.sound
+        else nextBinding.sound = snd.trim()
+      }
+      const next = setAt(ctx.config, pointerToTokens(keyBindingPointer(section, key)), nextBinding)
+      const dryRun = !!args.flags['dry-run']
+      const result = finishMutation(ctx, ctx.config, next, dryRun, { section, key, sound: nextBinding.sound ?? null, binding: nextBinding }, { strict: !!args.flags.strict })
+      return { data: result, human: `${dryRun ? '（dry-run）' : ''}已设置 ${section}.${key}.sound = ${nextBinding.sound ?? '（默认）'}` }
+    }
+    case 'list-sounds': {
+      const ctx = loadProject(target ?? '')
+      const section = flagStr(args, 'section')
+      const all = listSoundOverrides(ctx.config)
+      const sounds = section ? all.filter((s) => s.section === section) : all
+      return {
+        data: { project: ctx.file, builtinSounds: BUILTIN_SOUNDS, count: sounds.length, sounds },
+        human: sounds.length ? sounds.map((s) => `${s.section}.${s.key}: ${s.sound}`).join('\n') : '没有按键配置了自定义 sound（未配置时按按键 id 使用内置音效）',
+      }
     }
     case 'sync-symbols': {
       const ctx = loadProject(target ?? '')
@@ -982,6 +1198,20 @@ function cmdSchema() {
     sectionSending: '键盘段默认布局来自 XimeGboard 1.5.0 内置 xime.yaml（可用 xglk sections / xglk layout rows 查看）',
     versionRule: `导出配置的 metadata.app_version 建议为 "${TARGET_CONSTRAINT}"（XimeGboard 当前版本 ${TARGET_VERSION}）`,
     symbolRule: '上滑符号与长按符号在符号型键位上保持一致（keys set-symbol / keys sync-symbols）',
+    appearance: {
+      themes: 'color_schemes.<id> 可覆盖内置主题或新增自定义主题；字段含 primary_color(_dark)、key_bg_color(_dark)、special_key_bg_color(_dark)、keyboard_bg_color、candidate_bar_bg_color(_dark)、key_text_color(_dark)、candidate_text_color(_dark)、candidate_selected_*、keyboard_background、key_background、candidate_bar_background、dynamic_color、name',
+      backgrounds: 'BackgroundConfig = { type: solid|gradient|image, color, color_dark, colors, colors_dark, angle, src, src_dark, fit, overlay_alpha(_dark), offset_x, offset_y, mask_blur_radius }',
+      keyboardBackgrounds: {
+        themeKeyboardBackground: 'color_schemes.<id>.keyboard_background —— 键盘整体背景（pure/gradient/image）',
+        themeKeyBackground: 'color_schemes.<id>.key_background —— 键帽背景（image 时优先于全局键帽图；solid/gradient 可作为按键底色回退）',
+        themeCandidateBarBackground: 'color_schemes.<id>.candidate_bar_background',
+        globalKeyImages: 'keyboard.key.background_image / _dark / _special / _special_dark（键帽九宫格 .9.png 或普通图片，路径相对 rime/ 或 themes/...）',
+        glass: 'keyboard.background.{alpha, alpha_dark, blur_radius, corner_radius} 与 keyboard.key.{alpha, alpha_dark, rim}',
+      },
+      sounds: '按键级按键音：keyboard.<section>.keys.<id>.sound = standard|delete|space|enter|none|sounds/<file>.ogg|.wav|.mp3（单文件 ≤256KB、≤2s，最多 48 个、总计 ≤2MB）；keys set-sound / keys list-sounds',
+      xly: '.xly = zip 容器，只允许根级 xime.custom.yaml 与 themes/ fonts/ sounds/；export --format xly 打包工程目录下 themes/fonts/sounds 资源，import <file.xly> <dir> 解包导入',
+      preview: '导出/预览均按 XimeGboard 内部主题解析（内置主题 + color_schemes 覆盖 + keyboard.colors 回退 + 玻璃/图片/九宫格/键位覆盖）',
+    },
     longPress: { forms: ['{ display: bubble, values: [...] }', '{ action, value, label?, bubble: false }（单动作）'], valuesMax: 16 },
     mergeRules: [
       'custom 覆盖 xime.yaml：section 内字段级回退，layout.rows 整段替换',
@@ -998,10 +1228,11 @@ const COMMAND_LIST = [
   { name: 'templates show', usage: 'xglk templates show <id>', desc: '输出模板 YAML' },
   { name: 'init', usage: 'xglk init <dir> [--template <id>] [--name <name>] [--force]', desc: '创建工程（写入 xime.custom.yaml）' },
   { name: 'info', usage: 'xglk info <project>', desc: '工程摘要：段列表、键位数量、校验统计' },
+  { name: 'theme list', usage: 'xglk theme list <project>', desc: '列出当前配置可用主题（含覆盖/自定义配色与背景能力）' },
   { name: 'validate', usage: 'xglk validate <project|yamlFile> [--strict]', desc: '按 XimeGboard 1.5.0 语义校验配置' },
   { name: 'format', usage: 'xglk format <project> [--dry-run]', desc: '规范化 YAML（重排格式、颜色转 0x 十六进制）' },
-  { name: 'export', usage: 'xglk export <project> [--out <file|->] [--diff] [--apply-version] [--dry-run]', desc: '导出 xime.custom.yaml（--diff 生成相对基座的最小增量）' },
-  { name: 'import', usage: 'xglk import <yamlFile> <projectDir> [--merge-base] [--force]', desc: '导入已有 YAML 为工程' },
+  { name: 'export', usage: 'xglk export <project> [--format yaml|xly] [--out <file|->] [--assets <dir>] [--diff] [--apply-version] [--dry-run]', desc: '导出 xime.custom.yaml，或 --format xly 打包 XLY 布局包（含 themes/fonts/sounds）' },
+  { name: 'import', usage: 'xglk import <yamlFile|xlyFile> <projectDir> [--merge-base] [--force]', desc: '导入 YAML 或 .xly 布局包为工程（XLY 资源解包到工程目录）' },
   { name: 'get', usage: 'xglk get <project> --key <path>', desc: '读取任意路径值（JSON Pointer 或点分路径）' },
   { name: 'set', usage: 'xglk set <project> --key <path> --value <v> [--type auto|string|number|boolean|json|yaml] [--dry-run]', desc: '写入任意路径（自动创建中间对象）' },
   { name: 'remove', usage: 'xglk remove <project> --key <path> [--dry-run]', desc: '删除任意路径' },
@@ -1014,6 +1245,8 @@ const COMMAND_LIST = [
   { name: 'keys set-swipe', usage: 'xglk keys set-swipe <project> --section <sec> --key <id> --dir up|down|left|right --value/--label/--action ... [--display d] [--bubble true|false]', desc: '设置四向滑动动作' },
   { name: 'keys set-long-press', usage: 'xglk keys set-long-press <project> --section <sec> --key <id> --values "a,b" | --action ... | --clear', desc: '设置长按候选或单动作' },
   { name: 'keys sync-symbols', usage: 'xglk keys sync-symbols <project> [--section <sec>] [--dry-run]', desc: '以 swipe_up 为准统一符号型键位的长按首符号' },
+  { name: 'keys set-sound', usage: 'xglk keys set-sound <project> --section <sec> --key <id> --sound <standard|delete|space|enter|none|sounds/x.ogg> | --clear', desc: '设置按键音效（内置名 / 静音 / rime 相对路径）' },
+  { name: 'keys list-sounds', usage: 'xglk keys list-sounds <project> [--section <sec>]', desc: '列出所有配置了 sound 的按键' },
   { name: 'layout rows', usage: 'xglk layout rows <project> --section <sec>', desc: '查看行布局' },
   { name: 'layout set-rows', usage: 'xglk layout set-rows <project> --section <sec> --rows "<yaml/json>"', desc: '整段替换行布局' },
   { name: 'layout move-key', usage: 'xglk layout move-key <project> --section <sec> --row <r> --index <i> --dir left|right', desc: '行内移动键位' },
@@ -1074,6 +1307,9 @@ function main(): void {
         break
       case 'init':
         res = cmdInit({ ...args, pos: args.pos.slice(1) })
+        break
+      case 'theme':
+        res = cmdTheme({ ...args, pos: args.pos.slice(1) })
         break
       case 'info':
         res = cmdInfo({ ...args, pos: args.pos.slice(1) })

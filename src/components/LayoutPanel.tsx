@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Button, Chip } from '@heroui/react'
 import {
   addKeyOp,
@@ -16,9 +16,11 @@ import {
   sectionTypeOf,
   setRowAlignOp,
   validateConfig,
+  resolveThemes,
+  resolveThemeForMode,
 } from '../core'
 import type { ConfigOp } from '../core/pointer'
-import { KeyboardPreview } from './KeyboardPreview'
+import { KeyboardPreview, missingPreviewImages } from './KeyboardPreview'
 import { SelectField, cx } from './common'
 
 interface Props {
@@ -28,6 +30,11 @@ interface Props {
   onSelect: (keyId: string | null) => void
   dispatch: (ops: ConfigOp[]) => void
   toast: (msg: string) => void
+  previewDark: boolean
+  previewTablet: boolean
+  onPreviewDark: (v: boolean) => void
+  onPreviewTablet: (v: boolean) => void
+  assetUrls: Record<string, string>
 }
 
 const ROW_ALIGN_OPTIONS = [
@@ -40,7 +47,7 @@ const BUTTON_LAYOUT_OPTIONS = [
   { id: 'compact', label: 'compact（紧凑）' },
 ]
 
-export function LayoutPanel({ config, section, selectedKey, onSelect, dispatch, toast }: Props) {
+export function LayoutPanel({ config, section, selectedKey, onSelect, dispatch, toast, previewDark, previewTablet, onPreviewDark, onPreviewTablet, assetUrls }: Props) {
   const [addingRow, setAddingRow] = useState<number | null>(null)
   const [newEntry, setNewEntry] = useState('')
   const sec = getSection(config, section)
@@ -49,6 +56,12 @@ export function LayoutPanel({ config, section, selectedKey, onSelect, dispatch, 
   const type = sectionTypeOf(config, section)
   const schemas: string[] = Array.isArray(sec?.schemas) ? sec.schemas.map(String) : []
   const warnings = validateConfig(config).warnings.filter((w) => w.path.includes(`/keyboard/${section}/keys/${selectedKey ?? '__none__'}/`))
+  const themeCatalog = useMemo(() => resolveThemes(config), [config])
+  const previewScheme = useMemo(() => resolveThemeForMode(config, themeCatalog, previewDark), [config, themeCatalog, previewDark])
+  const missingImages = useMemo(
+    () => missingPreviewImages(config, section, previewDark, assetUrls),
+    [config, section, previewDark, assetUrls],
+  )
 
   const patchSection = (key: string, value: any) => dispatch([{ op: 'set', path: `/keyboard/${section}/${key}`, value }])
 
@@ -113,19 +126,83 @@ export function LayoutPanel({ config, section, selectedKey, onSelect, dispatch, 
 
       {/* 预览 */}
       <div className="glass-card rounded-2xl p-4">
-        <div className="mb-3 flex items-center justify-between">
-          <div className="text-xs font-medium text-slate-400">键盘预览（点击选键）</div>
-          {selectedKey ? (
-            <button
-              type="button"
-              onClick={() => onSelect(null)}
-              className="text-xs text-slate-400 hover:text-slate-200"
-            >
-              取消选中
-            </button>
-          ) : null}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="text-xs font-medium text-slate-400">键盘预览（同步 XimeGboard 内部主题与外观，点击选键）</div>
+            <div className="text-[10px] text-slate-500">
+              主题配色：{previewScheme.name}（{previewDark ? '深色' : '浅色'}）· {previewTablet ? '平板档' : '手机档'} · 背景/键帽图/玻璃参数均按当前配置解析
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex overflow-hidden rounded-lg border border-white/10">
+              {[
+                { v: false, label: '浅色' },
+                { v: true, label: '深色' },
+              ].map((o) => (
+                <button
+                  key={String(o.v)}
+                  type="button"
+                  onClick={() => onPreviewDark(o.v)}
+                  className={
+                    'px-2.5 py-1 text-[11px] transition-colors ' +
+                    (previewDark === o.v ? 'bg-indigo-500/30 text-white' : 'bg-white/[0.03] text-slate-400 hover:text-slate-200')
+                  }
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex overflow-hidden rounded-lg border border-white/10">
+              {[
+                { v: false, label: '手机' },
+                { v: true, label: '平板' },
+              ].map((o) => (
+                <button
+                  key={String(o.v)}
+                  type="button"
+                  onClick={() => onPreviewTablet(o.v)}
+                  className={
+                    'px-2.5 py-1 text-[11px] transition-colors ' +
+                    (previewTablet === o.v ? 'bg-indigo-500/30 text-white' : 'bg-white/[0.03] text-slate-400 hover:text-slate-200')
+                  }
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+            {selectedKey ? (
+              <button
+                type="button"
+                onClick={() => onSelect(null)}
+                className="text-xs text-slate-400 hover:text-slate-200"
+              >
+                取消选中
+              </button>
+            ) : null}
+          </div>
         </div>
-        <KeyboardPreview config={config} section={section} selectedKey={selectedKey} onSelect={(id) => onSelect(id)} />
+        <KeyboardPreview
+          config={config}
+          section={section}
+          selectedKey={selectedKey}
+          onSelect={(id) => onSelect(id)}
+          isDark={previewDark}
+          isTablet={previewTablet}
+          assetUrls={assetUrls}
+        />
+        {missingImages.length ? (
+          <div className="mt-3 rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+            以下图片资源尚未载入，预览已按 XimeGboard 规则回退底色：
+            {missingImages.map((m) => (
+              <code key={m.src} className="ml-1 rounded bg-black/20 px-1 font-mono text-[10px]">
+                {m.path}
+              </code>
+            ))}
+            <div className="mt-1 text-amber-200/80">
+              可到「外观与元数据 → 配色方案 / 按键外观」用「选择本地图片…」载入，或导入包含 themes/ 的 .xly 布局包自动带入。
+            </div>
+          </div>
+        ) : null}
         {warnings.length ? (
           <div className="mt-3 rounded-lg border border-amber-400/25 bg-amber-400/10 px-3 py-2 text-[11px] text-amber-200">
             {warnings.map((w, i) => (

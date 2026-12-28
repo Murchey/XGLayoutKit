@@ -23,6 +23,8 @@ export const STYLE_FIELDS: FieldDef[] = [
 ]
 
 export const COLOR_FIELDS: FieldDef[] = [
+  { key: 'keyboard_bg_color', label: '键盘背景后备色（浅） keyboard_bg_color', type: 'color' },
+  { key: 'keyboard_bg_color_dark', label: '键盘背景后备色（深） keyboard_bg_color_dark', type: 'color' },
   { key: 'key_bg_color', label: '按键底色（浅）', type: 'color' },
   { key: 'key_bg_color_dark', label: '按键底色（深）', type: 'color' },
   { key: 'special_key_bg_color', label: '功能键底色（浅）', type: 'color' },

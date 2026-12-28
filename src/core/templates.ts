@@ -50,6 +50,12 @@ export function buildDefaultTemplate(): any {
     generator: `${GENERATOR} ${APP_VERSION}`,
     modified_time: today(),
   }
+  // 完整配置作为 xime.custom.yaml 使用时，声明继承内置配色，避免 XimeGboard 因
+  // xime.custom.yaml 出现 color_schemes 而把主题列表限定为声明条目（这里只有 dynamic）。
+  cfg.style = {
+    ...(isPlainObject(cfg.style) ? cfg.style : {}),
+    inherit_default_color_schemes: true,
+  }
   return cfg
 }
 

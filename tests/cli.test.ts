@@ -167,6 +167,20 @@ describe('xglk CLI', () => {
     expect(missing.json.error.code).toBe('not-found')
   })
 
+  it('set --type json 中颜色字段的 0x 字符串转为数值', () => {
+    runJson(['init', project])
+    const payload = JSON.stringify({
+      name: '我的 Gboard',
+      primary_color: '0xFF1A73E8',
+      keyboard_background: { type: 'image', src: 'themes/bg.png', fit: 'cover' },
+    })
+    const res = runJson(['set', project, '--key', 'color_schemes.gboard_black', '--value', payload, '--type', 'json'])
+    expect(res.status).toBe(0)
+    expect(runJson(['get', project, '--key', 'color_schemes.gboard_black.primary_color']).json.data.value).toBe(0xff1a73e8)
+    const yaml = runJson(['export', project, '--out', '-']).json.data.yaml
+    expect(yaml).toMatch(/primary_color: 0xFF1A73E8/)
+  })
+
   it('export --diff 输出最小增量；export 语法错误返回稳定错误码', () => {
     runJson(['init', project])
     runJson(['keys', 'set-symbol', project, '--section', 'qwerty', '--key', 'q', '--symbol', '!'])
@@ -219,5 +233,51 @@ describe('xglk CLI', () => {
     expect(out.status).toBe(0)
     expect(out.stdout).toContain('工程：')
     expect(out.stdout).toContain('qwerty')
+  })
+
+  it('theme list 与按键音效 keys set-sound / list-sounds', () => {
+    runJson(['init', project])
+    const themes = runJson(['theme', 'list', project])
+    expect(themes.status).toBe(0)
+    expect(themes.json.data.scoped).toBe(false)
+    expect(themes.json.data.selected.light).toBe('gboard_black')
+    expect(themes.json.data.themes.map((t: any) => t.id)).toContain('gboard_black')
+
+    const set = runJson(['keys', 'set-sound', project, '--section', 'qwerty', '--key', 'space', '--sound', 'sounds/click.ogg'])
+    expect(set.status).toBe(0)
+    expect(set.json.data.binding.sound).toBe('sounds/click.ogg')
+    const list = runJson(['keys', 'list-sounds', project])
+    expect(list.json.data.sounds).toEqual([{ section: 'qwerty', key: 'space', sound: 'sounds/click.ogg' }])
+    const clear = runJson(['keys', 'set-sound', project, '--section', 'qwerty', '--key', 'space', '--clear'])
+    expect(clear.status).toBe(0)
+    expect(runJson(['keys', 'list-sounds', project]).json.data.count).toBe(0)
+  })
+
+  it('XLY 布局包导出与导入（携带 themes/fonts/sounds 资源）', () => {
+    runJson(['init', project])
+    const bg = path.join(project, 'themes', 'bg.png')
+    const snd = path.join(project, 'sounds', 'click.ogg')
+    fs.mkdirSync(path.dirname(bg), { recursive: true })
+    fs.mkdirSync(path.dirname(snd), { recursive: true })
+    fs.writeFileSync(bg, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]))
+    fs.writeFileSync(snd, Buffer.from([1, 2, 3, 4, 5]))
+    runJson(['keys', 'set-sound', project, '--section', 'qwerty', '--key', 'space', '--sound', 'sounds/click.ogg'])
+    const out = path.join(tmpDir, 'layout.xly')
+    const exp = runJson(['export', project, '--format', 'xly', '--out', out])
+    expect(exp.status).toBe(0)
+    expect(exp.json.data.entries).toEqual(expect.arrayContaining(['xime.custom.yaml', 'themes/bg.png', 'sounds/click.ogg']))
+    expect(exp.json.data.assetCount).toBe(2)
+    expect(fs.existsSync(out)).toBe(true)
+
+    const project2 = path.join(tmpDir, 'proj2')
+    const imp = runJson(['import', out, project2])
+    expect(imp.status).toBe(0)
+    expect(imp.json.data.format).toBe('xly')
+    expect(imp.json.data.assets.sort()).toEqual(['sounds/click.ogg', 'themes/bg.png'])
+    expect(fs.existsSync(path.join(project2, 'xime.custom.yaml'))).toBe(true)
+    expect(fs.existsSync(path.join(project2, 'themes', 'bg.png'))).toBe(true)
+    expect(fs.existsSync(path.join(project2, 'sounds', 'click.ogg'))).toBe(true)
+    const sndShow = runJson(['keys', 'show', project2, '--section', 'qwerty', '--key', 'space'])
+    expect(sndShow.json.data.binding.sound).toBe('sounds/click.ogg')
   })
 })
