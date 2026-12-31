@@ -55,7 +55,7 @@ function isColorPath(path: string[]): boolean {
   if ((last === 'colors' || last === 'colors_dark' || last === 'color' || last === 'color_dark') && path.some((p) => p.includes('background'))) {
     return true
   }
-  if (path[0] === 'keyboard' && BINDING_COLOR_FIELDS.has(last) && !path.includes('colors') && !path.includes('background')) {
+  if (path[0] === 'keyboard' && BINDING_COLOR_FIELDS.has(last) && !path.slice(0, -1).some((p) => p === 'colors' || p === 'background')) {
     return true
   }
   return false

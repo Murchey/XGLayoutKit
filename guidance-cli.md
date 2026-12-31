@@ -76,7 +76,7 @@ npx tsx cli/xglk.ts info ./my-layout
 1. **目标宿主是 XimeGboard 1.5.0+**，不是上游 Xime。
    - 默认基座来自 XimeGboard 1.5.0 内置 `xime.yaml`（18 个键盘段：`qwerty`、`qwerty_en`、`qwerty_tablet`、`qwerty_en_tablet`、`qwerty_14/17/18`、`qwerty_14/17/18_abcde`、`t9`、`stroke`、`handwriting`、`number`、`numbers_pad`、`common_symbols`、`number_tablet`、`common_symbols_tablet`）。
    - 导出配置的 `metadata.app_version` 写 `">=1.5.0"`（XimeGboard 当前版本 1.5.0）；`metadata.generator` 写 `XGLayoutKit <版本>`。校验会检查 `app_version` 是否被 1.5.0 满足。
-2. **上滑符号与长按符号要求一致**（本项目规则）。
+2. **划动符号与长按符号保持一致**（本项目规则）。
    - 中文键等「长按为单符号」的键位：`swipe_up` 与 `long_press.values[0]` 必须相同。
    - `keys set-symbol` / 编辑器符号输入框会同时写入 `swipe_up` 和 `long_press`（保留 `smart_quote` / `smart_single_quote` 等特殊动作在后）。
    - 英文键 / 合并键的 `long_press` 是字母变体多候选（如 `["q","Q"]`）时不改写长按，只改 `swipe_up`；如确实要统一为符号（Gboard 风格），可加 `--sync-variants` 或使用 `gboard-symbols` 模板。
@@ -203,7 +203,7 @@ xglk keys show <project> --section qwerty --key q --json
 
 `keys list` 每项包含：`id`、`inLayout`、`swipeUp`、`longPress`、`symbolMode`（`symbol|variants|action|none|invalid`）、`swipeSymbol`、`longPressSymbol`、`symbolConsistent`、`width`；`--full` 附带完整 `binding`。
 
-#### 设置上滑/长按符号（推荐入口）
+#### 设置划动/长按符号（推荐入口）
 
 ```bash
 # 中文键：同时写 swipe_up 与 long_press（保留智能引号等特殊动作）
@@ -215,13 +215,19 @@ xglk keys set-symbol <project> --section qwerty_en --key q --symbol '#' --json
 # 强制把变体长按也统一为符号（Gboard 风格）
 xglk keys set-symbol <project> --section qwerty_en --key q --symbol '#' --sync-variants --json
 
-# 空字符串表示移除该键上滑符号（以及符号型长按首项）
+# 空字符串表示移除该方向的符号（以及符号型长按首项）
 xglk keys set-symbol <project> --section qwerty --key q --symbol '' --json
 ```
 
 返回：`changed`、`longPressSynced`、`note`、更新后的 `binding` 与 `validation` 摘要。
 
-#### 修正所有上滑/长按符号不一致
+未提供 `--dir` 时自动识别现有方向。`--dir down` 只编辑 `swipe_down`，保留上滑；同方向已有复制、面板切换等动作时返回 `changed: false` 和 `note`。
+
+```bash
+xglk keys set-symbol <project> --section qwerty --key q --dir down --symbol '!' --json
+```
+
+#### 修正所有划动/长按符号不一致
 
 ```bash
 xglk keys sync-symbols <project> --dry-run --json
@@ -229,7 +235,7 @@ xglk keys sync-symbols <project> --json
 xglk keys sync-symbols <project> --section qwerty --json
 ```
 
-返回 `changes`: `{ section, key, path, action: 'sync-long-press'|'fill-swipe-up', from, to }`。修复方向：以 `swipe_up` 为准写回 `long_press.values[0]`；若只有长按符号而缺 `swipe_up` 则补齐 `swipe_up`。
+返回 `changes`: `{ section, key, path, action: 'sync-long-press'|'fill-swipe-up'|'fill-swipe-down', from, to }`。按已配置的方向同步单符号长按；缺少划动配置时按布局方向补齐。布局已禁用时跳过补齐。
 
 #### 点按 / 四向滑 / 长按
 
@@ -513,3 +519,20 @@ xglk export ./layouts/demo --format xly --out ./layouts/demo/demo.xly --json
 | 预览与真机主题看起来不同 | 预览按配置的 `style.color_scheme` 解析；真机若在应用内另行选择了主题（应用内偏好优先生效），请同步选择；候选栏示例词只用于展示配色 |
 
 更多配置语义见 `README.md`。
+
+
+### 打开 XLY 后继续编辑（含外观 API）
+
+```bash
+xglk import arknights-texas-godfather.xly work/texas --merge-base --json
+xglk schema --json
+xglk set work/texas --key /keyboard/bubble/shape --value rounded --json
+xglk set work/texas --key /keyboard/bubble/width --value 72 --type number --json
+xglk set work/texas --key /keyboard/qwerty/keys/q/press_bubble_text --value 按压提示 --json
+xglk set work/texas --key /candidate_bar_icons/toolbar_icons/emoji --value themes/texas/emoji.svg --json
+xglk set work/texas --key /keyboard/symbol_swipe_direction --value down --json
+xglk validate work/texas --json
+xglk export work/texas --format xly --diff --out texas-edited.xly --json
+```
+
+图片、字体、音效分别放在工程目录的 `themes/`、`fonts/`、`sounds/`，导入和导出会随包处理。`--merge-base` 用 APP 的 Gboard 基座补齐编辑视图，`--diff` 仅把相对基座的配置改动写入包。`schema --json` 提供气泡形状、参数范围和工具栏字段。可用 `apply --ops <file|-> --dry-run --json` 预览批量改动。

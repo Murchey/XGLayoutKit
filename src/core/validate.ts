@@ -3,7 +3,9 @@ import { KEY_ALL_FIELDS, MAX_LONG_PRESS_VALUES, SECTION_TYPES, TARGET_VERSION } 
 import { checkVersionConstraint } from './version'
 import { isPlainObject, listSections } from './config'
 import { normalizeLongPress, type GestureSlot } from './gestures'
-import { analyzeKeySymbols } from './symbols'
+import { analyzeKeySymbols, symbolSwipeSlot } from './symbols'
+import { BUBBLE_RANGES, BUBBLE_SHAPES } from './bubble'
+import { normalizeAssetPath } from './appearance'
 
 export type Severity = 'error' | 'warning' | 'hint'
 
@@ -23,8 +25,6 @@ export interface ValidationResult {
 
 const HEX_RE = /^0[xX][0-9a-fA-F]{1,8}$/
 const KEY_COLOR_TOKENS = new Set(['accent', 'primary', 'special', 'key', 'keyboard'])
-
-const GLOBAL_KB_KEYS = new Set(['actions', 'colors', 'key', 'shadow', 'fonts', 'background'])
 
 const SLOTS: GestureSlot[] = ['tap', 'double_tap', 'swipe_up', 'swipe_down', 'swipe_left', 'swipe_right']
 const ACTION_FIELDS = new Set(['label', 'action', 'value', 'display', 'bubble', 'icon', 'use'])
@@ -274,6 +274,48 @@ export function validateConfig(config: any): ValidationResult {
   if (!isPlainObject(kb)) {
     add('error', '/keyboard', 'type', 'keyboard 必须是对象')
     return finish()
+  }
+
+  if (kb.symbol_swipe_direction !== undefined && !['layout', 'up', 'down', 'disabled'].includes(kb.symbol_swipe_direction)) {
+    add('warning', '/keyboard/symbol_swipe_direction', 'enum', '方向应为 layout / up / down / disabled')
+  }
+  if (kb.bubble !== undefined) {
+    if (!isPlainObject(kb.bubble)) add('error', '/keyboard/bubble', 'type', 'keyboard.bubble 应为对象')
+    else {
+      const bubble = kb.bubble
+      if (bubble.shape !== undefined && !BUBBLE_SHAPES.includes(bubble.shape)) {
+        add('warning', '/keyboard/bubble/shape', 'enum', `形状应为 ${BUBBLE_SHAPES.join(' / ')}`)
+      }
+      for (const [field, [min, max]] of Object.entries(BUBBLE_RANGES)) {
+        const value = bubble[field]
+        if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)) {
+          add('warning', `/keyboard/bubble/${field}`, 'range', `${field} 应为 ${min}–${max} 的数值`)
+        }
+      }
+      if (bubble.bold !== undefined && typeof bubble.bold !== 'boolean') add('warning', '/keyboard/bubble/bold', 'type', 'bold 应为布尔值')
+      for (const field of ['background', 'background_dark', 'text_color', 'text_color_dark']) {
+        validateColor(bubble[field], `/keyboard/bubble/${field}`, field)
+      }
+    }
+  }
+  const icons = config.candidate_bar_icons
+  if (icons !== undefined) {
+    const root = '/candidate_bar_icons'
+    const checkPath = (value: unknown, path: string) => {
+      if (typeof value !== 'string' || !normalizeAssetPath(value)) add('warning', path, 'asset-path', '应为有效的布局资源路径')
+    }
+    if (!isPlainObject(icons)) add('error', root, 'type', 'candidate_bar_icons 应为对象')
+    else {
+      for (const key of ['logo', 'logo_dark']) if (icons[key] !== undefined) checkPath(icons[key], `${root}/${key}`)
+      for (const key of ['logo_background', 'toolbar_icon_tint']) {
+        if (icons[key] !== undefined && typeof icons[key] !== 'boolean') add('warning', `${root}/${key}`, 'type', '应为布尔值')
+      }
+      for (const key of ['toolbar_icons', 'toolbar_icons_dark']) {
+        if (icons[key] === undefined) continue
+        if (!isPlainObject(icons[key])) add('error', `${root}/${key}`, 'type', '应为按钮 ID 到资源路径的映射')
+        else for (const [id, path] of Object.entries(icons[key])) checkPath(path, `${root}/${key}/${id}`)
+      }
+    }
   }
 
   if (kb.colors !== undefined) {
@@ -594,7 +636,7 @@ export function validateConfig(config: any): ValidationResult {
             add('warning', `${kp}/${f}`, 'key-color', `${f} 应为 0xRRGGBB 颜色或主题色记号（${[...KEY_COLOR_TOKENS].join('/')}）`)
           }
         }
-        for (const f of ['sound', 'icon']) {
+        for (const f of ['sound', 'icon', 'press_bubble_text']) {
           if (binding[f] !== undefined && typeof binding[f] !== 'string') add('warning', `${kp}/${f}`, 'type', `${f} 应为字符串`)
         }
         if (typeof binding.sound === 'string' && binding.sound.trim()) {
@@ -614,13 +656,13 @@ export function validateConfig(config: any): ValidationResult {
         if (binding.long_press !== undefined) {
           validateLongPress(binding.long_press, `${kp}/long_press`)
         }
-        const sym = analyzeKeySymbols(binding)
+        const sym = analyzeKeySymbols(binding, symbolSwipeSlot(binding, kb.symbol_swipe_direction === 'down' ? 'swipe_down' : 'swipe_up'))
         if (sym.mode === 'symbol' && sym.swipeSymbol && sym.longPressSymbol && !sym.consistent) {
           add(
             'warning',
             `${kp}/long_press`,
             'symbol-mismatch',
-            `上滑符号「${sym.swipeSymbol}」与长按符号「${sym.longPressSymbol}」不一致（本项目要求一致，可用「统一符号」修复）`,
+            `${sym.slot === 'swipe_down' ? '下滑' : '上滑'}符号「${sym.swipeSymbol}」与长按符号「${sym.longPressSymbol}」不一致（本项目要求一致，可用「统一符号」修复）`,
           )
         }
       }

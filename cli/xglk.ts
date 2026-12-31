@@ -20,6 +20,9 @@ import {
   TARGET_VERSION,
   TEMPLATE_LIST,
   analyzeKeySymbols,
+  BUBBLE_RANGES,
+  BUBBLE_SHAPES,
+  symbolSwipeSlot,
   applyOps,
   buildTemplate,
   buildTemplateYaml,
@@ -637,13 +640,12 @@ function cmdExport(args: Args) {
   }
   const v = validateConfig(ctx.config)
   if (format === 'xly') {
-    if (wantDiff) throw usageError('--diff 仅适用于 yaml 导出')
     if (out === '-') throw usageError('xly 为二进制格式，不能输出到 stdout')
     const baseName = ctx.dir ? path.basename(ctx.dir) : path.basename(ctx.file).replace(/\.ya?ml$/i, '')
     const outPath = out ? path.resolve(out) : path.join(ctx.dir, defaultXlyFileName(baseName || 'xglayoutkit-layout'))
     const assetDir = flagStr(args, 'assets') ? path.resolve(flagStr(args, 'assets')!) : ctx.dir
     const assets = collectXlyAssets(assetDir)
-    const yamlText = stringifyConfigYaml(cfg)
+    const yamlText = stringifyConfigYaml(wantDiff ? diffFromBase(parseBaseConfig(), cfg) : cfg)
     const built = buildXly(yamlText, assets)
     if (!dryRun) atomicWriteBytes(outPath, built.bytes)
     return {
@@ -871,6 +873,8 @@ function cmdKeys(args: Args) {
           id,
           inLayout: rows.includes(id),
           swipeUp: b.swipe_up ?? null,
+          swipeDown: b.swipe_down ?? null,
+          symbolSlot: a.slot,
           longPress: b.long_press ?? null,
           symbolMode: a.mode,
           swipeSymbol: a.swipeSymbol,
@@ -902,6 +906,7 @@ function cmdKeys(args: Args) {
           binding,
           symbol: {
             mode: a.mode,
+            slot: a.slot,
             swipeSymbol: a.swipeSymbol,
             longPressSymbol: a.longPressSymbol,
             consistent: a.consistent,
@@ -919,14 +924,19 @@ function cmdKeys(args: Args) {
       if (symbol === undefined) throw usageError('缺少参数 --symbol（可为空字符串表示移除符号）')
       if (!isPlainObject(ctx.config.keyboard?.[section])) throw notFound(`键盘段不存在：${section}`)
       const existing = getKeyBinding(ctx.config, section, key) ?? {}
-      const res = setKeySymbol(existing, symbol, { syncVariants: !!args.flags['sync-variants'] })
+      const dir = flagStr(args, 'dir')
+      if (dir !== undefined && dir !== 'up' && dir !== 'down') throw usageError('--dir 只能是 up / down')
+      const fallback = ctx.config.keyboard?.symbol_swipe_direction === 'down' ? 'swipe_down' : 'swipe_up'
+      const slot = dir === 'down' ? 'swipe_down' : dir === 'up' ? 'swipe_up' : symbolSwipeSlot(existing, fallback)
+      const res = setKeySymbol(existing, symbol, { slot, syncVariants: !!args.flags['sync-variants'] })
       const nextBinding = res.binding ?? { ...existing }
-      const next = setAt(ctx.config, pointerToTokens(keyBindingPointer(section, key)), nextBinding)
+      const next = res.changed ? setAt(ctx.config, pointerToTokens(keyBindingPointer(section, key)), nextBinding) : ctx.config
       const dryRun = !!args.flags['dry-run']
       const result = finishMutation(ctx, ctx.config, next, dryRun, {
         section,
         key,
         symbol,
+        slot,
         changed: res.changed,
         longPressSynced: res.longPressSynced,
         note: res.note,
@@ -934,7 +944,7 @@ function cmdKeys(args: Args) {
       }, { strict: !!args.flags.strict })
       return {
         data: result,
-        human: `${dryRun ? '（dry-run）' : ''}已设置 ${section}.${key} 符号为「${symbol}」${res.longPressSynced ? '（上滑+长按同步）' : res.note ? `（${res.note}）` : ''}`,
+        human: `${dryRun ? '（dry-run）' : ''}已设置 ${section}.${key} 符号为「${symbol}」${res.longPressSynced ? '（划动+长按同步）' : res.note ? `（${res.note}）` : ''}`,
       }
     }
     case 'set-tap': {
@@ -1030,7 +1040,7 @@ function cmdKeys(args: Args) {
         human: res.changes.length
           ? [
               `${dryRun ? '（dry-run）将修复' : '已修复'} ${res.changes.length} 处符号不一致：`,
-              ...res.changes.map((c) => `  - ${c.section}.${c.key}: ${c.action === 'sync-long-press' ? `长按符号 ${c.from} → ${c.to}` : `补齐上滑符号 ${c.to}`}`),
+              ...res.changes.map((c) => `  - ${c.section}.${c.key}: ${c.action === 'sync-long-press' ? `长按符号 ${c.from} → ${c.to}` : `补齐${c.action === 'fill-swipe-down' ? '下滑' : '上滑'}符号 ${c.to}`}`),
             ].join('\n')
           : '未发现上滑/长按符号不一致',
       }
@@ -1162,7 +1172,7 @@ function cmdActions() {
     gestureSlots: GESTURE_SLOTS,
     longPress: { maxValues: 16, displaySupported: ['bubble'] },
     symbolRule: {
-      summary: '中文键（长按为单符号）的上滑符号与长按符号必须一致；编辑符号时同步写入 swipe_up 与 long_press.values[0]（保留智能引号等特殊动作）。长按为多候选变体（英文键）或动作菜单时不改写长按。',
+      summary: '单符号键位按已配置的方向同步划动与长按符号。可用 --dir up|down 指定方向；多候选或动作菜单的长按保持原样。',
       syncCommand: 'xglk keys sync-symbols <project>',
     },
   }
@@ -1185,7 +1195,7 @@ function cmdSchema() {
       metadata: ['app_name', 'app_version', 'platform', 'config_version', 'generator', 'modified_time'],
       style: ['color_scheme (string | {light,dark})', 'dark_mode (0|1|2)', 'inherit_default_color_schemes'],
       keyboard: {
-        globals: ['actions', 'colors', 'key', 'shadow', 'fonts', 'background'],
+        globals: ['actions', 'colors', 'key', 'shadow', 'fonts', 'background', 'bubble', 'symbol_swipe_direction'],
         sectionsHint: 'keyboard.<section>: 含 layout / keys / schemas / type / button_layout / side_symbols',
       },
       color_schemes: 'color_schemes.<id>（字段级覆盖内置主题）',
@@ -1194,11 +1204,21 @@ function cmdSchema() {
       fuzzy_pinyin: '{ schemas: string[] }',
       candidate_bar_icons: '候选栏自定义图标（logo/toolbar_icons 等）',
     },
-    keyBindingFields: ['tap', 'double_tap', 'long_press', 'swipe_up', 'swipe_down', 'swipe_left', 'swipe_right', 'width', 'corner_radius', 'background', 'background_dark', 'text_color', 'text_color_dark', 'sound', 'icon'],
+    keyBindingFields: ['tap', 'double_tap', 'long_press', 'swipe_up', 'swipe_down', 'swipe_left', 'swipe_right', 'width', 'corner_radius', 'background', 'background_dark', 'text_color', 'text_color_dark', 'sound', 'icon', 'press_bubble_text'],
     sectionSending: '键盘段默认布局来自 XimeGboard 1.5.0 内置 xime.yaml（可用 xglk sections / xglk layout rows 查看）',
     versionRule: `导出配置的 metadata.app_version 建议为 "${TARGET_CONSTRAINT}"（XimeGboard 当前版本 ${TARGET_VERSION}）`,
-    symbolRule: '上滑符号与长按符号在符号型键位上保持一致（keys set-symbol / keys sync-symbols）',
+    symbolRule: '按上滑或下滑槽位同步单符号长按（keys set-symbol / keys sync-symbols）',
     appearance: {
+      pressBubble: {
+        path: '/keyboard/bubble', shapes: BUBBLE_SHAPES, ranges: BUBBLE_RANGES,
+        colors: ['background', 'background_dark', 'text_color', 'text_color_dark'],
+        bold: 'boolean', textPath: '/keyboard/<section>/keys/<key>/press_bubble_text',
+      },
+      symbolSwipeDirection: { path: '/keyboard/symbol_swipe_direction', values: ['layout', 'up', 'down', 'disabled'] },
+      candidateBarIcons: {
+        path: '/candidate_bar_icons', imageFields: ['logo', 'logo_dark'],
+        maps: ['toolbar_icons', 'toolbar_icons_dark'], booleans: ['logo_background', 'toolbar_icon_tint'],
+      },
       themes: 'color_schemes.<id> 可覆盖内置主题或新增自定义主题；字段含 primary_color(_dark)、key_bg_color(_dark)、special_key_bg_color(_dark)、keyboard_bg_color、candidate_bar_bg_color(_dark)、key_text_color(_dark)、candidate_text_color(_dark)、candidate_selected_*、keyboard_background、key_background、candidate_bar_background、dynamic_color、name',
       backgrounds: 'BackgroundConfig = { type: solid|gradient|image, color, color_dark, colors, colors_dark, angle, src, src_dark, fit, overlay_alpha(_dark), offset_x, offset_y, mask_blur_radius }',
       keyboardBackgrounds: {
@@ -1240,11 +1260,11 @@ const COMMAND_LIST = [
   { name: 'sections', usage: 'xglk sections <project>', desc: '列出键盘段' },
   { name: 'keys list', usage: 'xglk keys list <project> --section <sec> [--full]', desc: '列出段内键位与符号一致性摘要' },
   { name: 'keys show', usage: 'xglk keys show <project> --section <sec> --key <id>', desc: '查看单个键位配置' },
-  { name: 'keys set-symbol', usage: 'xglk keys set-symbol <project> --section <sec> --key <id> --symbol <s> [--sync-variants] [--dry-run]', desc: '设置上滑/长按符号（符号型键位自动同步两者）' },
+  { name: 'keys set-symbol', usage: 'xglk keys set-symbol <project> --section <sec> --key <id> --symbol <s> [--dir up|down] [--sync-variants] [--dry-run]', desc: '设置划动/长按符号（自动识别方向或用 --dir 指定）' },
   { name: 'keys set-tap', usage: 'xglk keys set-tap <project> --section <sec> --key <id> --value <v> [--label <l>] [--action <a>] [--dry-run]', desc: '设置点按动作' },
   { name: 'keys set-swipe', usage: 'xglk keys set-swipe <project> --section <sec> --key <id> --dir up|down|left|right --value/--label/--action ... [--display d] [--bubble true|false]', desc: '设置四向滑动动作' },
   { name: 'keys set-long-press', usage: 'xglk keys set-long-press <project> --section <sec> --key <id> --values "a,b" | --action ... | --clear', desc: '设置长按候选或单动作' },
-  { name: 'keys sync-symbols', usage: 'xglk keys sync-symbols <project> [--section <sec>] [--dry-run]', desc: '以 swipe_up 为准统一符号型键位的长按首符号' },
+  { name: 'keys sync-symbols', usage: 'xglk keys sync-symbols <project> [--section <sec>] [--dry-run]', desc: '按键位的实际划动方向同步长按符号' },
   { name: 'keys set-sound', usage: 'xglk keys set-sound <project> --section <sec> --key <id> --sound <standard|delete|space|enter|none|sounds/x.ogg> | --clear', desc: '设置按键音效（内置名 / 静音 / rime 相对路径）' },
   { name: 'keys list-sounds', usage: 'xglk keys list-sounds <project> [--section <sec>]', desc: '列出所有配置了 sound 的按键' },
   { name: 'layout rows', usage: 'xglk layout rows <project> --section <sec>', desc: '查看行布局' },

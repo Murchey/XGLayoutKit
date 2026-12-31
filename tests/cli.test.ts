@@ -280,4 +280,42 @@ describe('xglk CLI', () => {
     const sndShow = runJson(['keys', 'show', project2, '--section', 'qwerty', '--key', 'space'])
     expect(sndShow.json.data.binding.sound).toBe('sounds/click.ogg')
   })
+  it('AI 可读 schema 并通过 ops 编辑气泡和图标，XLY 再打开保留所有内容', () => {
+    const info = runJson(['schema']).json.data
+    expect(info.appearance.pressBubble.shapes).toContain('rounded')
+    expect(info.appearance.pressBubble.ranges.width).toEqual([24, 160])
+    runJson(['init', project])
+    const paths = ['themes/marker.svg', 'fonts/sample.ttf', 'sounds/click.ogg']
+    for (const name of paths) {
+      const target = path.join(project, name)
+      fs.mkdirSync(path.dirname(target), { recursive: true })
+      fs.writeFileSync(target, Buffer.from([1, 2, 3, 4]))
+    }
+    const ops = [
+      { op: 'set', path: '/keyboard/bubble', value: { shape: 'rounded', width: 70, text_size: 25, bold: false } },
+      { op: 'set', path: '/keyboard/qwerty/keys/q/press_bubble_text', value: '气泡' },
+      { op: 'set', path: '/keyboard/qwerty/keys/q/swipe_down', value: '!' },
+      { op: 'set', path: '/candidate_bar_icons/toolbar_icons/emoji', value: 'themes/marker.svg' },
+    ]
+    const before = fs.readFileSync(path.join(project, 'xime.custom.yaml'), 'utf8')
+    expect(runJson(['apply', project, '--ops', '-', '--dry-run'], { stdin: JSON.stringify(ops) }).status).toBe(0)
+    expect(fs.readFileSync(path.join(project, 'xime.custom.yaml'), 'utf8')).toBe(before)
+    expect(runJson(['apply', project, '--ops', '-'], { stdin: JSON.stringify(ops) }).status).toBe(0)
+    const symbol = runJson(['keys', 'set-symbol', project, '--section', 'qwerty', '--key', 'q', '--symbol', '#', '--dir', 'down'])
+    expect(symbol.status).toBe(0)
+    expect(symbol.json.data.slot).toBe('swipe_down')
+    expect(symbol.json.data.binding.swipe_up).toBe('1')
+    const out = path.join(tmpDir, 'edited.xly')
+    expect(runJson(['export', project, '--format', 'xly', '--diff', '--out', out]).status).toBe(0)
+    const reopened = path.join(tmpDir, 'reopened')
+    expect(runJson(['import', out, reopened, '--merge-base']).status).toBe(0)
+    const key = runJson(['keys', 'show', reopened, '--section', 'qwerty', '--key', 'q']).json.data.binding
+    expect(key.press_bubble_text).toBe('气泡')
+    expect(key.swipe_down).toBe('#')
+    expect(runJson(['get', reopened, '--key', '/keyboard/bubble/width']).json.data.value).toBe(70)
+    expect(runJson(['get', reopened, '--key', '/candidate_bar_icons/toolbar_icons/emoji']).json.data.value).toBe('themes/marker.svg')
+    for (const name of paths) expect(fs.readFileSync(path.join(reopened, name))).toEqual(Buffer.from([1, 2, 3, 4]))
+    expect(runJson(['validate', reopened]).status).toBe(0)
+  }, 20000)
+
 })

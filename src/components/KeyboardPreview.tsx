@@ -23,6 +23,7 @@ import {
   resolveThemes,
   rowWidthFraction,
   keyFaceGestureHints,
+  resolvePressBubble,
   getSection,
   getPanelLayout,
   isPlainObject,
@@ -333,6 +334,7 @@ function KeyFace({
   // 键帽背景图：功能键优先 special 图，其余 regular 图
   const keyImgs = resolveKeyImageSources(config, scheme, isDark)
   const isFunctionKey = FUNCTION_KEY_ID_SET.has(keyId)
+  const customIcon = lookupAsset(assetUrls, binding?.icon)
   const rawImgSrc = isFunctionKey && keyImgs.special ? keyImgs.special : keyImgs.regular
   const imgLookup = lookupAsset(assetUrls, rawImgSrc)
   const [imgInfo, setImgInfo] = useState<ImageInfo | null>(null)
@@ -451,7 +453,9 @@ function KeyFace({
     <div style={{ width: '100%', height: '100%', padding: `${metrics.spacingY * unit}px ${metrics.spacingX * unit}px`, boxSizing: 'border-box' }}>
       <div style={faceStyle} data-key={keyId} onClick={() => onSelect(keyId)} title={`${keyId}${upText ? ` · 上滑 ${upText}` : ''}${downText ? ` · 下滑 ${downText}` : ''}`}>
         {imageLayer}
-        {showIcon ? (
+        {customIcon.url ? (
+          <img src={customIcon.url} alt="" style={{ position: 'relative', width: keyId === 'space' ? '100%' : iconSizeDp * unit, height: keyId === 'space' ? '100%' : iconSizeDp * unit, objectFit: keyId === 'space' ? 'fill' : 'contain' }} />
+        ) : showIcon ? (
           <span style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', lineHeight: 0 }}>
             <KeyIcon name={iconName} size={iconSizeDp * unit} color={rgba(fg)} />
           </span>
@@ -713,6 +717,7 @@ export function missingPreviewImages(
 export function KeyboardPreview({ config, section, selectedKey, onSelect, isDark, isTablet, assetUrls }: PreviewProps) {
   const rootRef = useRef<HTMLDivElement | null>(null)
   const [boxWidth, setBoxWidth] = useState(0)
+  const [bubbleAnchor, setBubbleAnchor] = useState<{ key: string; x: number; y: number; width: number; height: number } | null>(null)
 
   useEffect(() => {
     const el = rootRef.current
@@ -861,11 +866,30 @@ export function KeyboardPreview({ config, section, selectedKey, onSelect, isDark
     candStyle.backgroundRepeat = css.backgroundRepeat
   }
 
+  const icons = config?.candidate_bar_icons ?? {}
+  const logo = lookupAsset(assetUrls, isDark ? icons.logo_dark ?? icons.logo : icons.logo)
+  const toolbarIcons: Record<string, string> = { ...icons.toolbar_icons, ...(isDark ? icons.toolbar_icons_dark : {}) }
+  const iconSize = 22 * unit
+  const toolbarImage = (id: string, path: string) => {
+    const asset = lookupAsset(assetUrls, path)
+    if (!asset.url) return null
+    return icons.toolbar_icon_tint ? <span key={id} aria-label={id} role="img" style={{
+      width: iconSize, height: iconSize, flexShrink: 0, background: rgba(palette.candidateText),
+      mask: `url(${asset.url}) center / contain no-repeat`,
+    }} /> : <img key={id} src={asset.url} alt={id} style={{ width: iconSize, height: iconSize, objectFit: 'contain', flexShrink: 0 }} />
+  }
+
   const dimText = rgba(palette.keyText)
 
   if (compact || type === 'handwriting') {
     return (
-      <div ref={rootRef} style={{ width: '100%' }}>
+      <div ref={rootRef} style={{ width: '100%', position: 'relative' }} onPointerDown={(event) => {
+        const target = (event.target as HTMLElement).closest<HTMLElement>('[data-key]')
+        if (!target || !rootRef.current) return
+        const root = rootRef.current.getBoundingClientRect()
+        const rect = target.getBoundingClientRect()
+        setBubbleAnchor({ key: target.dataset.key!, x: rect.left - root.left + rect.width / 2, y: rect.top - root.top, width: rect.width, height: rect.height })
+      }} onPointerUp={() => setBubbleAnchor(null)} onPointerLeave={() => setBubbleAnchor(null)} onPointerCancel={() => setBubbleAnchor(null)}>
         <div style={{ ...rootStyle, minHeight: 92 * unit, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column', gap: 4 * unit }}>
           <div style={{ fontSize: 13 * unit, color: rgba(palette.keyText), opacity: 0.85 }}>手写键盘无按键布局</div>
           <div style={{ fontSize: 11 * unit, color: rgba(palette.keyText), opacity: 0.55 }}>由手写识别引擎承载，仅支持 schemas 声明</div>
@@ -1094,7 +1118,13 @@ export function KeyboardPreview({ config, section, selectedKey, onSelect, isDark
   }
 
   return (
-    <div ref={rootRef} style={{ width: '100%' }}>
+    <div ref={rootRef} style={{ width: '100%', position: 'relative' }} onPointerDown={(event) => {
+        const target = (event.target as HTMLElement).closest<HTMLElement>('[data-key]')
+        if (!target || !rootRef.current) return
+        const root = rootRef.current.getBoundingClientRect()
+        const rect = target.getBoundingClientRect()
+        setBubbleAnchor({ key: target.dataset.key!, x: rect.left - root.left + rect.width / 2, y: rect.top - root.top, width: rect.width, height: rect.height })
+      }} onPointerUp={() => setBubbleAnchor(null)} onPointerLeave={() => setBubbleAnchor(null)} onPointerCancel={() => setBubbleAnchor(null)}>
       <div style={{ ...rootStyle, borderRadius: glass.active && glass.topCornerRadiusDp > 0 ? `${glass.topCornerRadiusDp * unit}px` : 12 * unit }}>
         {/* 背景层（可独立控制玻璃不透明度） */}
         <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
@@ -1122,6 +1152,12 @@ export function KeyboardPreview({ config, section, selectedKey, onSelect, isDark
 
         {/* 候选栏（展示候选栏配色与候选栏背景配置） */}
         <div style={candStyle}>
+          {logo.url && <img src={logo.url} alt="候选栏标志" style={{
+            height: iconSize, maxWidth: iconSize * 2.5, objectFit: 'contain', flexShrink: 0,
+            borderRadius: icons.logo_background ? '50%' : undefined,
+            background: icons.logo_background ? rgba(palette.specialKeyBg) : undefined,
+          }} />}
+          {Object.entries(toolbarIcons).filter(([id]) => id !== 'hide_keyboard').map(([id, path]) => toolbarImage(id, path))}
           {sampleCandidates.map((t, i) => (
             <span
               key={t}
@@ -1143,6 +1179,7 @@ export function KeyboardPreview({ config, section, selectedKey, onSelect, isDark
               {t}
             </span>
           ))}
+          {toolbarIcons.hide_keyboard && toolbarImage('hide_keyboard', toolbarIcons.hide_keyboard)}
         </div>
 
         {/* 键区 */}
@@ -1164,6 +1201,26 @@ export function KeyboardPreview({ config, section, selectedKey, onSelect, isDark
         {palette.keyboardBackground ? <span>键盘背景：{palette.keyboardBackground.type ?? 'solid'}</span> : null}
         {glass.active ? <span>玻璃：底板 {Math.round(glass.backgroundOpacity * 100)}% / 键帽 {Math.round(glass.keyOpacity * 100)}%</span> : null}
       </div>
+      {bubbleAnchor && (() => {
+        const binding = getSection(config, section)?.keys?.[bubbleAnchor.key]
+        const label = keyDisplayLabel(config, section, bubbleAnchor.key)
+        const press = resolvePressBubble(config, binding, label, isDark)
+        if (!press.visible) return null
+        const width = Math.min(press.width * unit, usedWidth - 8 * unit)
+        const height = press.height * unit
+        const tail = bubbleAnchor.height * press.tailRatio
+        const left = Math.max(4 * unit, Math.min(bubbleAnchor.x - width / 2, usedWidth - width - 4 * unit))
+        return <div aria-label="按压气泡预览" style={{
+          position: 'absolute', zIndex: 40, top: bubbleAnchor.y - height - press.gap * unit, left,
+          width, height: height + tail, boxSizing: 'border-box', paddingBottom: tail,
+          borderRadius: press.circular ? '50%' : `${press.cornerRadius * unit}px`,
+          background: press.background === null ? rgba(palette.keyBg) : rgba(press.background),
+          color: press.textColor === null ? rgba(palette.keyText) : rgba(press.textColor),
+          fontFamily: labelFontFamily, fontSize: press.textSize * unit, fontWeight: press.bold ? 700 : 400,
+          display: 'grid', placeItems: 'center', boxShadow: press.shadow ? `0 ${press.shadow * unit / 2}px ${press.shadow * unit}px #0006` : undefined,
+          pointerEvents: 'none', overflow: 'hidden',
+        }}>{press.text}</div>
+      })()}
       <span style={{ display: 'none' }}>{dimText}</span>
     </div>
   )

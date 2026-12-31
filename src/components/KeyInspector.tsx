@@ -3,15 +3,14 @@ import { Button, Chip, Disclosure, Label } from '@heroui/react'
 import {
   COMMON_SYMBOLS,
   BUILTIN_SOUNDS,
-  GESTURE_SLOTS,
   normalizeAssetPath,
   analyzeKeySymbols,
   getKeyBinding,
-  isPlainObject,
   keyDisplayLabel,
   keyBindingPointer,
-  serializeAction,
   setKeySymbol,
+  symbolSwipeSlot,
+  type SymbolSwipeSlot,
 } from '../core'
 import type { ConfigOp } from '../core/pointer'
 import { formatColorHex, parseColorNumber } from '../lib/color'
@@ -44,14 +43,18 @@ const COLOR_BINDING_FIELDS = ['background', 'background_dark', 'text_color', 'te
 export function KeyInspector({ config, section, keyId, onClose, dispatch, toast, assetUrls }: Props) {
   const soundAssets = Object.keys(assetUrls).filter((p) => p.startsWith('sounds/'))
   const binding = getKeyBinding(config, section, keyId)
-  const symbol = analyzeKeySymbols(binding)
+  const [direction, setDirection] = useState<{ key: string; slot: SymbolSwipeSlot } | null>(null)
+  const keyPath = keyBindingPointer(section, keyId)
+  const slot = direction?.key === keyPath ? direction.slot : symbolSwipeSlot(binding)
+  const slotLabel = slot === 'swipe_up' ? '上滑' : '下滑'
+  const symbol = analyzeKeySymbols(binding, slot)
   const initialSymbol = symbol.swipeSymbol ?? symbol.longPressSymbol ?? ''
   const [symbolInput, setSymbolInput] = useState(initialSymbol)
   const [showAllSymbols, setShowAllSymbols] = useState(false)
 
   useEffect(() => {
     setSymbolInput(initialSymbol)
-  }, [section, keyId, initialSymbol])
+  }, [section, keyId, slot, initialSymbol])
 
   if (!binding) {
     return (
@@ -81,11 +84,11 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
     dispatch([{ op: 'set', path: keyBindingPointer(section, keyId), value: next }])
   }
 
-  const commitSymbol = (sym: string) => {
-    const res = setKeySymbol(binding, sym)
-    setSymbolInput(sym)
-    if (res.binding) setBinding(res.binding)
-    if (res.note) toast(res.note)
+  const setKeySymbolFromUi = (value: string) => {
+    const result = setKeySymbol(binding, value, { slot })
+    if (result.binding && result.changed) setBinding(result.binding)
+    if (result.note) toast(result.note)
+    setSymbolInput(value)
   }
 
   const commitColorField = (field: string, raw: string) => {
@@ -109,7 +112,7 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
     return v === undefined || v === null ? '' : String(v)
   }
 
-  const otherSlots = ['swipe_down', 'swipe_left', 'swipe_right', 'double_tap'] as const
+  const otherSlots = ['swipe_up', 'swipe_down', 'swipe_left', 'swipe_right', 'double_tap'] as const
 
   return (
     <div className="flex h-full flex-col">
@@ -128,14 +131,14 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
       </div>
 
       <div className="flex-1 space-y-3 overflow-y-auto p-4">
-        {/* 上滑 / 长按符号 */}
+        {/* 划动 / 长按符号 */}
         <div className="rounded-xl border border-indigo-400/25 bg-indigo-500/[0.08] p-3">
           <div className="mb-2 flex items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-indigo-200">上滑 / 长按符号</span>
+            <span className="text-xs font-semibold text-indigo-200">划动 / 长按符号</span>
             {symbol.mode === 'symbol' ? (
               symbol.consistent ? (
                 <Chip size="sm" variant="soft" color="success">
-                  <Chip.Label>上滑 = 长按</Chip.Label>
+                  <Chip.Label>{slotLabel} = 长按</Chip.Label>
                 </Chip>
               ) : (
                 <Chip size="sm" variant="soft" color="warning">
@@ -150,18 +153,26 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
               </Chip>
             )}
           </div>
+          <div className="mb-2">
+            <SelectField
+              ariaLabel="符号划动方向"
+              value={slot}
+              options={[{ id: 'swipe_up', label: '上滑' }, { id: 'swipe_down', label: '下滑' }]}
+              onChange={(v) => setDirection({ key: keyPath, slot: v as SymbolSwipeSlot })}
+            />
+          </div>
           <div className="flex items-center gap-2">
             <CommitInput
               value={symbolInput}
               placeholder="输入符号（如 1 @ ？）"
               className="flex-1"
-              ariaLabel="上滑与长按符号"
+              ariaLabel={`${slotLabel}与长按符号`}
               onCommit={(v) => {
-                commitSymbol(v.trim())
+                setKeySymbolFromUi(v.trim())
                 return true
               }}
             />
-            <Button size="sm" variant="primary" onPress={() => commitSymbol(symbolInput.trim())}>
+            <Button size="sm" variant="primary" onPress={() => setKeySymbolFromUi(symbolInput.trim())}>
               应用
             </Button>
           </div>
@@ -170,7 +181,7 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
               <button
                 key={`${s}-${i}`}
                 type="button"
-                onClick={() => commitSymbol(s)}
+                onClick={() => setKeySymbolFromUi(s)}
                 className={cx(
                   'h-7 min-w-7 rounded-md border px-1.5 text-xs',
                   symbolInput === s
@@ -192,13 +203,13 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
           <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
             {symbol.mode === 'symbol'
               ? symbol.consistent
-                ? '上滑符号与长按符号保持一致（长按气泡首项）；编辑此输入框会同时写入 swipe_up 与 long_press。'
-                : `当前不一致：上滑「${symbol.swipeSymbol ?? '无'}」/ 长按「${symbol.longPressSymbol ?? '无'}」。应用即同步两者。`
+                ? `${slotLabel}符号与长按符号保持一致；编辑时同步写入 ${slot} 与 long_press。`
+                : `当前不一致：${slotLabel}「${symbol.swipeSymbol ?? '无'}」/ 长按「${symbol.longPressSymbol ?? '无'}」。应用即同步两者。`
               : symbol.mode === 'variants'
-                ? '长按为多候选项（如英文字母变体 / 多符号气泡），编辑符号只修改上滑 swipe_up，不改写长按候选。'
+                ? `长按为多候选项，编辑符号只修改 ${slot}。`
                 : symbol.mode === 'action'
-                  ? '长按为动作菜单或单动作（如语音、表情面板），编辑符号只修改上滑 swipe_up，不改写长按动作。'
-                  : '当前键位没有长按；编辑符号写入上滑 swipe_up。可在下方长按区域添加长按。'}
+                  ? `长按为动作菜单或单动作，编辑符号只修改 ${slot}。`
+                  : `编辑符号将写入 ${slot}。`}
           </p>
         </div>
 
@@ -370,6 +381,18 @@ export function KeyInspector({ config, section, keyId, onClose, dispatch, toast,
                   <div className="mt-1 text-[10px] text-slate-500">
                     内置名 standard / delete / space / enter、none 静音，或相对 rime/ 的音频路径（sounds/…，单文件 ≤256KB、≤2 秒）；自定义音频可在「外观与元数据 → 资源文件」添加。
                   </div>
+                </div>
+                <div>
+                  <div className="mb-1 text-[11px] text-slate-400">按压气泡文字</div>
+                  <CommitInput
+                    value={binding.press_bubble_text ?? ''}
+                    placeholder="默认沿用键面文字"
+                    onCommit={(v) => {
+                      if (v.trim() === '') dispatch([{ op: 'remove', path: `${keyPath}/press_bubble_text` }])
+                      else dispatch([{ op: 'set', path: `${keyPath}/press_bubble_text`, value: v }])
+                      return true
+                    }}
+                  />
                 </div>
                 <div>
                   <div className="mb-1 text-[11px] text-slate-400">图标 icon</div>

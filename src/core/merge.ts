@@ -144,6 +144,7 @@ export function mergeConfigs(base: any, custom: any): any {
     const cv = custom[k]
     if (cv === undefined) continue
     if (k === 'keyboard' && isPlainObject(cv) && isPlainObject(b.keyboard)) out.keyboard = mergeKeyboard(b.keyboard, cv)
+    else if (k === 'candidate_bar_icons' && isPlainObject(cv)) out[k] = deepMergeMaps(b[k] ?? {}, cv)
     else if (k === 'style' && isPlainObject(cv)) out.style = mergeStyle(b.style, cv)
     else if (k === 'color_schemes' && isPlainObject(cv) && isPlainObject(b.color_schemes)) {
       out.color_schemes = deepMergeMaps(b.color_schemes, cv)

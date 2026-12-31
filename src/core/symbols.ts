@@ -9,15 +9,24 @@ import { KEYBOARD_GLOBAL_KEYS } from './constants'
 
 /**
  * 符号模式：
- * - symbol：长按只有一个简单符号（可附带智能引号等特殊动作），与上滑符号应保持一致
- * - variants：长按为多候选（如英文字母变体 / 标点多候选气泡），不随上滑符号改写
+ * - symbol：长按只有一个简单符号（可附带智能引号等特殊动作），与划动符号保持一致
+ * - variants：长按为多候选（如英文字母变体 / 标点多候选气泡），不随划动符号改写
  * - action：长按为动作列表或单动作（如语音、表情菜单）
  * - none：未配置长按
  * - invalid：结构非法
  */
 export type SymbolMode = 'none' | 'symbol' | 'variants' | 'action' | 'invalid'
 
+export type SymbolSwipeSlot = 'swipe_up' | 'swipe_down'
+
+export function symbolSwipeSlot(binding: any, fallback: SymbolSwipeSlot = 'swipe_up'): SymbolSwipeSlot {
+  const down = simpleSymbolValue(binding?.swipe_down)
+  const up = simpleSymbolValue(binding?.swipe_up)
+  return down !== null && up === null ? 'swipe_down' : up !== null && down === null ? 'swipe_up' : fallback
+}
+
 export interface SymbolAnalysis {
+  slot: SymbolSwipeSlot
   mode: SymbolMode
   swipeSymbol: string | null
   longPressSymbol: string | null
@@ -34,16 +43,16 @@ function normalizeActionLite(raw: any): string | null {
   return typeof raw === 'string' || typeof raw === 'number' ? 'commit' : null
 }
 
-export function analyzeKeySymbols(binding: any): SymbolAnalysis {
-  const swipeRaw = binding?.swipe_up
+export function analyzeKeySymbols(binding: any, slot = symbolSwipeSlot(binding)): SymbolAnalysis {
+  const swipeRaw = binding?.[slot]
   const swipeSymbol = simpleSymbolValue(swipeRaw)
   const lp = normalizeLongPress(binding?.long_press)
   if (lp.form === 'invalid') {
-    return { mode: 'invalid', swipeSymbol, longPressSymbol: null, specials: [], consistent: false, longPress: lp }
+    return { slot, mode: 'invalid', swipeSymbol, longPressSymbol: null, specials: [], consistent: false, longPress: lp }
   }
   if (lp.form === 'none' || (lp.form === 'values' && lp.values.length === 0)) {
     return {
-      mode: 'none',
+      slot, mode: 'none',
       swipeSymbol,
       longPressSymbol: null,
       specials: [],
@@ -80,11 +89,11 @@ export function analyzeKeySymbols(binding: any): SymbolAnalysis {
   const firstSimple = simple[0]
   const longPressSymbol = firstSimple ? simpleSymbolValue(firstSimple.raw) : null
   if (mode !== 'symbol') {
-    return { mode, swipeSymbol, longPressSymbol, specials, consistent: true, longPress: lp }
+    return { slot, mode, swipeSymbol, longPressSymbol, specials, consistent: true, longPress: lp }
   }
   const consistent =
     swipeSymbol === null || longPressSymbol === null || swipeSymbol === longPressSymbol
-  return { mode, swipeSymbol, longPressSymbol, specials, consistent, longPress: lp }
+  return { slot, mode, swipeSymbol, longPressSymbol, specials, consistent, longPress: lp }
 }
 
 export interface SetSymbolResult {
@@ -96,8 +105,8 @@ export interface SetSymbolResult {
 }
 
 /**
- * 设置键的「上滑/长按符号」：
- * - swipe_up 始终写入（空字符串表示移除）；
+ * 编辑所选划动方向的符号，空字符串移除该方向。
+ * - 默认识别现有符号方向；
  * - 当长按处于 symbol 模式（单符号 + 可能附带智能引号等特殊动作）时，长按符号同步为首项，
  *   特殊动作保留在后；
  * - 长按为字母变体（variants）或动作菜单（action）时不改写长按，避免破坏英文变体 / 表情菜单。
@@ -105,24 +114,31 @@ export interface SetSymbolResult {
 export function setKeySymbol(
   binding: Record<string, any> | null | undefined,
   symbol: string,
-  opts: { syncVariants?: boolean } = {},
+  opts: { syncVariants?: boolean; slot?: SymbolSwipeSlot } = {},
 ): SetSymbolResult {
   const base: Record<string, any> = binding && typeof binding === 'object' ? { ...binding } : {}
-  const analysis = analyzeKeySymbols(base)
+  const slot = opts.slot ?? symbolSwipeSlot(base)
+  const analysis = analyzeKeySymbols(base, slot)
   const sym = symbol.trim()
-  const hadSwipe = Object.prototype.hasOwnProperty.call(base, 'swipe_up')
+  const hadSwipe = Object.prototype.hasOwnProperty.call(base, slot)
+  const target = base[slot]
+  const targetAction = normalizeActionLite(target)
+  const targetValue = simpleSymbolValue(target)
+  if (hadSwipe && targetValue === null && targetAction !== 'none') {
+    return { binding: binding ?? null, changed: false, longPressSynced: false, note: '该方向已有其他手势，请在手势编辑器中调整' }
+  }
   let changed = false
   let longPressSynced = false
   let note: string | undefined
 
   if (sym === '') {
     if (hadSwipe) {
-      delete base.swipe_up
+      delete base[slot]
       changed = true
     }
   } else {
-    if (base.swipe_up !== sym) {
-      base.swipe_up = sym
+    if (base[slot] !== sym) {
+      base[slot] = sym
       changed = true
     }
   }
@@ -171,15 +187,14 @@ export interface SymbolChange {
   section: string
   key: string
   path: string
-  action: 'sync-long-press' | 'fill-swipe-up'
+  action: 'sync-long-press' | 'fill-swipe-up' | 'fill-swipe-down'
   from: string | null
   to: string | null
 }
 
 /**
  * 规范化符号一致性：
- * - symbol 模式下上滑与长按符号不一致 → 以 swipe_up 为准同步长按首项；
- * - 长按有符号但缺 swipe_up → 补齐 swipe_up。
+ * 按已有划动方向同步单符号长按，缺失方向按布局声明补齐。
  */
 export function syncSymbolsInConfig(config: any, sections?: string[]): { config: any; changes: SymbolChange[] } {
   const next = structuredClone(config)
@@ -194,20 +209,21 @@ export function syncSymbolsInConfig(config: any, sections?: string[]): { config:
     for (const key of Object.keys(keys)) {
       const binding = keys[key]
       if (!binding || typeof binding !== 'object') continue
-      const a = analyzeKeySymbols(binding)
+      const a = analyzeKeySymbols(binding, symbolSwipeSlot(binding, kb.symbol_swipe_direction === 'down' ? 'swipe_down' : 'swipe_up'))
       if (a.mode === 'symbol' && a.longPressSymbol !== null) {
-        if (a.swipeSymbol === null && binding.swipe_up === undefined) {
-          binding.swipe_up = a.longPressSymbol
+        if (a.swipeSymbol === null && binding[a.slot] === undefined && kb.symbol_swipe_direction !== 'disabled') {
+          binding[a.slot] = a.longPressSymbol
           changes.push({
             section,
             key,
-            path: `/keyboard/${section}/keys/${key}/swipe_up`,
-            action: 'fill-swipe-up',
+            path: `/keyboard/${section}/keys/${key}/${a.slot}`,
+            action: a.slot === 'swipe_down' ? 'fill-swipe-down' : 'fill-swipe-up',
             from: null,
             to: a.longPressSymbol,
           })
-        } else if (a.swipeSymbol !== null && a.swipeSymbol !== a.longPressSymbol) {
-          const res = setKeySymbol(binding, a.swipeSymbol)
+        } else if (a.swipeSymbol !== null && a.swipeSymbol !== a.longPressSymbol &&
+          (a.slot === 'swipe_down' || binding.swipe_up === undefined || simpleSymbolValue(binding.swipe_up) !== null)) {
+          const res = setKeySymbol(binding, a.swipeSymbol, { slot: a.slot })
           if (res.binding) keys[key] = res.binding
           changes.push({
             section,

@@ -32,6 +32,7 @@ import {
   deleteStoredAsset,
   guessMime,
   loadStoredAssets,
+  replaceStoredAssets,
   storeAsset,
   suggestAssetPath,
   type AssetMap,
@@ -44,6 +45,7 @@ interface Snapshot {
   doc: any
   yaml: string
   templateId: string
+  openedLayoutName?: string
 }
 
 function freshDefault(): Snapshot {
@@ -59,7 +61,7 @@ function loadInitial(): Snapshot {
       if (saved && typeof saved.yaml === 'string') {
         const r = parseYaml(saved.yaml)
         if (r.ok && isPlainObject(r.value)) {
-          return { doc: r.value, yaml: saved.yaml, templateId: saved.templateId ?? 'xgboard-default' }
+          return { doc: r.value, yaml: saved.yaml, templateId: saved.templateId ?? 'xgboard-default', openedLayoutName: saved.openedLayoutName }
         }
       }
     }
@@ -99,6 +101,8 @@ export default function App() {
   const [showTemplates, setShowTemplates] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [projectFile, setProjectFile] = useState<string | null>(null)
+  const [openedLayoutName, setOpenedLayoutName] = useState<string | null>(initial.openedLayoutName ?? null)
+  const openedLayoutRef = useRef(false)
   const [previewDark, setPreviewDark] = useState<boolean>(() => Number(initial.doc?.style?.dark_mode ?? 2) !== 0)
   const [previewTablet, setPreviewTablet] = useState<boolean>(false)
   const [assets, setAssets] = useState<AssetMap>({})
@@ -114,7 +118,7 @@ export default function App() {
   useEffect(() => {
     let alive = true
     void loadStoredAssets().then((map) => {
-      if (alive && Object.keys(map).length) setAssets((prev) => ({ ...map, ...prev }))
+      if (alive && !openedLayoutRef.current && Object.keys(map).length) setAssets((prev) => ({ ...map, ...prev }))
     })
     return () => {
       alive = false
@@ -197,17 +201,17 @@ export default function App() {
     return () => window.clearTimeout(t)
   }, [toast])
 
-  // 自动保存草稿
   useEffect(() => {
     const t = window.setTimeout(() => {
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ yaml: yamlText, templateId, savedAt: Date.now() }))
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ yaml: yamlText, templateId, openedLayoutName, savedAt: Date.now() }))
       } catch {
         /* quota */
       }
     }, 400)
     return () => window.clearTimeout(t)
-  }, [yamlText, templateId])
+  }, [yamlText, templateId, openedLayoutName])
+
 
   // 当前段失效时回退
   useEffect(() => {
@@ -258,6 +262,8 @@ export default function App() {
         setYamlText(stringifyConfigYaml(next))
         setYamlError(null)
         setTemplateId(id)
+        setOpenedLayoutName(null)
+        setProjectFile(null)
         setSection(defaultSectionForConfig(next))
         setSelectedKey(null)
         setShowTemplates(false)
@@ -276,13 +282,9 @@ export default function App() {
         showToast(`导入失败：${r.ok ? '根节点不是对象' : r.error}`)
         return
       }
-      let cfg: any = r.value
-      let merged = false
-      const partial = !isPlainObject(cfg.keyboard) || !isPlainObject(cfg.keyboard?.qwerty)
-      if (partial) {
-        cfg = mergeConfigs(parseBaseConfig(), cfg)
-        merged = true
-      }
+      const cfg = mergeConfigs(parseBaseConfig(), r.value)
+      setOpenedLayoutName(null)
+      setProjectFile(null)
       setDoc(cfg)
       setYamlText(stringifyConfigYaml(cfg))
       setYamlError(null)
@@ -290,20 +292,14 @@ export default function App() {
       setSection(defaultSectionForConfig(cfg))
       setSelectedKey(null)
       setTab('layout')
-      showToast(`已导入 ${label}${merged ? '（检测为局部自定义，已与内置基座合并为完整配置）' : ''}`)
+      showToast(`已导入 ${label}（在默认 Gboard 外观上预览）`)
     },
     [showToast],
   )
 
   const importConfigDoc = useCallback(
     (rawConfig: any, label: string) => {
-      let cfg: any = rawConfig
-      let merged = false
-      const partial = !isPlainObject(cfg.keyboard) || !isPlainObject(cfg.keyboard?.qwerty)
-      if (partial) {
-        cfg = mergeConfigs(parseBaseConfig(), cfg)
-        merged = true
-      }
+      const cfg = mergeConfigs(parseBaseConfig(), rawConfig)
       setDoc(cfg)
       setYamlText(stringifyConfigYaml(cfg))
       setYamlError(null)
@@ -311,7 +307,7 @@ export default function App() {
       setSection(defaultSectionForConfig(cfg))
       setSelectedKey(null)
       setTab('layout')
-      showToast(`已导入 ${label}${merged ? '（检测为局部自定义，已与内置基座合并为完整配置）' : ''}`)
+      showToast(`已导入 ${label}（在默认 Gboard 外观上预览）`)
       return cfg
     },
     [showToast],
@@ -325,14 +321,14 @@ export default function App() {
         if (name.endsWith('.xly') || name.endsWith('.zip')) {
           const buf = new Uint8Array(await file.arrayBuffer())
           const res = readXly(buf)
+          const loadedAssets = Object.fromEntries(Array.from(res.assets, ([path, bytes]) => [path, { path, mime: guessMime(path), bytes }]))
+          openedLayoutRef.current = true
+          setAssets(loadedAssets)
+          void replaceStoredAssets(loadedAssets)
+          setProjectFile(null)
+          setOpenedLayoutName(file.name.replace(/\.(xly|zip)$/i, ''))
           importConfigDoc(res.config, file.name)
-          let importedAssets = 0
-          for (const [path, bytes] of res.assets) {
-            putAsset(path, guessMime(path), bytes)
-            importedAssets += 1
-          }
-          if (importedAssets) showToast(`已导入 XLY：配置 + ${importedAssets} 个资源（themes/fonts/sounds）`)
-          if (res.warnings.length) showToast(`XLY 已导入，含 ${res.warnings.length} 条资源提示（详见控制台/校验）`)
+          showToast(`已打开 ${file.name}，可继续编辑（${res.assets.size} 个资源${res.warnings.length ? `，${res.warnings.length} 条资源提示` : ''}）`)
           return
         }
         const text = await file.text()
@@ -341,7 +337,7 @@ export default function App() {
         showToast(`导入失败：${e?.message ?? e}`)
       }
     },
-    [importConfigDoc, importText, putAsset, showToast],
+    [importConfigDoc, importText, showToast],
   )
 
   const exportYaml = useCallback(
@@ -373,9 +369,9 @@ export default function App() {
           entries.push([path, entry.bytes])
         }
       }
-      const yaml = stringifyConfigYaml(doc)
+      const yaml = stringifyConfigYaml(diffFromBase(parseBaseConfig(), doc))
       const built = buildXly(yaml, entries)
-      let baseName = 'xime-layout'
+      let baseName = openedLayoutName ?? 'xime-layout'
       if (projectFile) baseName = projectFile.split(/[\\/]/).filter(Boolean).pop()?.replace(/\.ya?ml$/i, '') || baseName
       const filename = defaultXlyFileName(baseName)
       if (bridge) {
@@ -389,7 +385,7 @@ export default function App() {
     } catch (e: any) {
       showToast(`导出 XLY 失败：${e?.message ?? e}`)
     }
-  }, [assets, bridge, doc, projectFile, showToast])
+  }, [assets, bridge, doc, openedLayoutName, projectFile, showToast])
 
   const handleOpenProject = useCallback(async () => {
     if (!bridge) return
@@ -400,12 +396,14 @@ export default function App() {
       showToast(`打开失败：${r.ok ? '根节点不是对象' : r.error}`)
       return
     }
-    setDoc(r.value)
-    setYamlText(stringifyConfigYaml(r.value))
+    const cfg = mergeConfigs(parseBaseConfig(), r.value)
+    setDoc(cfg)
+    setYamlText(stringifyConfigYaml(cfg))
     setYamlError(null)
     setTemplateId('project')
+    setOpenedLayoutName(null)
     setProjectFile(res.file)
-    setSection(defaultSectionForConfig(r.value))
+    setSection(defaultSectionForConfig(cfg))
     setSelectedKey(null)
     showToast(`已打开工程：${res.file}`)
   }, [bridge, showToast])
@@ -426,13 +424,13 @@ export default function App() {
   const handleUnifySymbols = useCallback(() => {
     const res = syncSymbolsInConfig(doc)
     if (!res.changes.length) {
-      showToast('没有发现上滑/长按符号不一致的符号型键位')
+      showToast('没有发现划动/长按符号不一致的符号型键位')
       return
     }
     setDoc(res.config)
     setYamlText(stringifyConfigYaml(res.config))
     setYamlError(null)
-    showToast(`已统一 ${res.changes.length} 处上滑/长按符号（以 swipe_up 为准）`)
+    showToast(`已统一 ${res.changes.length} 处划动/长按符号（沿用键位方向）`)
   }, [doc, showToast])
 
   const jumpToPath = useCallback((path: string) => {
@@ -518,9 +516,9 @@ export default function App() {
           <Button size="sm" variant="secondary" onPress={() => setShowTemplates(true)}>
             模板
           </Button>
-          <span title="导入 xime.custom.yaml（局部自动合并基座）或 .xly 布局包（自动载入 themes/fonts/sounds 资源）">
+          <span title="打开 YAML 或 XLY 后直接编辑；XLY 会载入包内图片、字体和音效">
             <Button size="sm" variant="secondary" onPress={() => fileInputRef.current?.click()}>
-              导入 YAML / XLY
+              打开 YAML / XLY
             </Button>
           </span>
           {bridge ? (
@@ -549,7 +547,7 @@ export default function App() {
           <input
             ref={fileInputRef}
             type="file"
-            accept=".yaml,.yml,.txt,.xly"
+            accept=".yaml,.yml,.txt,.xly,.zip"
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0]
@@ -601,7 +599,7 @@ export default function App() {
               目标：XimeGboard ≥ {TARGET_VERSION}（当前版本 {TARGET_VERSION}）
             </div>
             <div className="mt-1">
-              默认基座：XimeGboard 内置 xime.yaml；上滑/长按符号保持一致。
+              默认基座：XimeGboard 内置 xime.yaml；单符号长按按上滑或下滑方向同步。
             </div>
             {symbolWarnings.length ? (
               <Button size="sm" variant="secondary" className="mt-2 w-full text-xs" onPress={handleUnifySymbols}>
@@ -732,7 +730,7 @@ export default function App() {
             <div className="mb-2 text-3xl">⌨️</div>
             <div className="text-sm text-slate-300">点击左侧键盘预览或行布局中的键位</div>
             <div className="mt-1 text-xs leading-relaxed text-slate-500">
-              在检查器中编辑点按、上滑/长按符号、下滑提示、四向滑动与外观覆盖。
+              在检查器中编辑点按、上下滑符号、四向滑动与外观覆盖。
             </div>
             <div className="mt-3 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2 text-[11px] leading-relaxed text-slate-400">
               当前段：{sectionInfo ? sectionInfo.label : section}

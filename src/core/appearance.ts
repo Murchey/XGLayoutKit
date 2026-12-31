@@ -450,7 +450,7 @@ export function keyFaceGestureHints(
   let swipeDownLabel: string | undefined
   if (binding.swipe_down !== undefined && binding.swipe_down !== null) {
     const a = normalizeAction(binding.swipe_down, 'swipe_down')
-    if (a.display !== 'bubble' && a.label) swipeDownLabel = a.label
+    if (a.display !== 'bubble') swipeDownLabel = a.label || a.value || undefined
   }
   // 长按首项（作为中文 fcitx5 角标候选）
   let longPressFirst: string | undefined

@@ -22,7 +22,7 @@ XGLayoutKit 是参考 [ximecgen](https://github.com/ximeiorg/Xime) 的配置生�
 - **纯 Web 前端**：React + Vite + HeroUI，`npm run dev` 即可启动，不包含 Rust / WASM 构建链路；
 - **Electron 桌面壳**：支持打开/保存工程目录与导出文件，`package_electron.bat` 一键产出 Windows 安装包与便携版；
 - **默认布局严格对齐 XimeGboard 1.5.0**：以 XimeGboard 内置 `app/src/main/assets/xime.yaml` 为基座，包含全部 18 个键盘段（中文/英文 26 键、平板变体、14/17/18 键合并布局、九键、笔画、手写、数字/符号面板等）；
-- **上滑符号与长按符号保持一致**：本项目约定符号型键位的上滑符号必须等于长按符号（长按气泡首项），编辑时同步写入 `swipe_up` 与 `long_press`；
+- **划动符号与长按符号同步**：可编辑上滑或下滑，单符号长按随之同步，其他动作保留；
 - **预览同步 XimeGboard 内部外观**：按配置解析真实主题/调色板、键盘背景（纯色/渐变/图片）、玻璃透明与模糊、键帽背景图（含 `.9.png` 九宫格）、圆角/间距/字号/提示位置，键位直接取自 `layout.rows`，不使用示意键位；
 - **补全 XimeGboard 1.5.0 外观能力**：主题与 `color_schemes` 覆盖/新建、键盘背景、键帽图、候选栏背景、玻璃参数、按键音效、资源文件（`themes/` `fonts/` `sounds/`）；
 - **支持 `.xly` 布局包**：界面与 CLI 均可导出/导入 `.xly`（zip：根级 `xime.custom.yaml` + `themes/`、`fonts/`、`sounds/`），与 XimeGboard 的布局导入格式一致；
@@ -155,12 +155,21 @@ XimeGboard 的默认布局与上游 Xime 不同，XGLayoutKit 以 XimeGboard 1.5
 - 含 `qwerty_14/17/18` 与对应 `_abcde` 合并键布局（合并键 id 为组内字母拼接，如 `qw`、`er`）、`t9`、`stroke`、`handwriting`、`number`、`numbers_pad`、`common_symbols`、`number_tablet`、`common_symbols_tablet`；
 - `keys` 合并语义：custom 对同名键默认整体替换；仅写外观/音效字段（`corner_radius` / `background*` / `text_color*` / `sound` / `icon`）时保留基座手势合并；`schemas` 并集追加；`layout.rows` 整段替换；`color_schemes` 按 id 深合并。
 
-**上滑符号 = 长按符号（本项目规则）**：
+**划动符号与长按符号同步**：
 
-- 中文键等「长按为单个符号」的键位：`swipe_up` 与 `long_press.values[0]` 必须一致。编辑器中的「上滑 / 长按符号」输入框与 `keys set-symbol` 会同时写入两处；`long_press` 中的智能引号（`smart_quote` / `smart_single_quote`）等特殊动作保留在符号之后。
-- 英文键 / 合并键的长按是字母变体多候选（如 `["q","Q"]`），编辑符号时只修改 `swipe_up`，避免破坏变体输入；需要完全统一为符号时可使用 `keys set-symbol --sync-variants` 或 `gboard-symbols` 模板。
+- 中文键等「长按为单个符号」的键位：编辑器的「划动 / 长按符号」或 `keys set-symbol --dir up|down` 会同步对应方向和长按首项；`long_press` 中的智能引号（`smart_quote` / `smart_single_quote`）等特殊动作保留在符号之后。
+- 英文键 / 合并键的长按是字母变体多候选（如 `["q","Q"]`），编辑符号时只修改对应的划动槽位，避免破坏变体输入；需要完全统一为符号时可使用 `keys set-symbol --sync-variants` 或 `gboard-symbols` 模板。
 - 长按为动作菜单（语音、表情/悬浮/设置菜单、删除等）时，编辑符号不会改写长按动作。
 - 默认基座中 `qwerty` / `qwerty_tablet` 的 `m` 键上滑为 `\`、长按为 `、`，校验会给出 `symbol-mismatch` 警告；点击「统一符号」或执行 `xglk keys sync-symbols <project>` 即以 `swipe_up` 为准修复（保留原始基座，不擅自改动默认值）。
+
+### 外观覆盖与 XLY 继续编辑
+
+APP 和编辑器共用 XimeGboard 的 `xime.yaml` Gboard 外观基座。XLY 中显式声明的键位、配色、图片和图标覆盖基座；缺省字段继承基座。
+
+- 工具栏点击「打开 YAML / XLY」，选择 `.xly` 即可继续编辑，包内图片、字体和音效一并载入。编辑后用「导出 XLY」保存，默认沿用包名，配置按相对基座的差异导出。
+- `keyboard.bubble` 支持 `auto`、`circle`、`rounded`、`attached`、`none`；宽高、圆角、间距、阴影用 dp，字号用 sp，尾部比例为 0–1。圆形的直径取 `width`，缺省时取 `height`。
+- `press_bubble_text` 可独立设置键位的按压文字；`tap.bubble: false` 可关闭该键的按压预览。`candidate_bar_icons` 可配置浅色、深色标志及工具栏按钮图标。
+- CLI 可用 `schema --json` 查看字段和范围，通过 `set`、`apply`、`validate` 读写和校验。`import <包> <目录> --merge-base` 后继续编辑，使用 `export --format xly --diff` 重新打包。
 
 ### 产物格式
 

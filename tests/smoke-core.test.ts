@@ -28,6 +28,7 @@ import {
   buildXly,
   readXly,
   normalizeXlyEntryPath,
+  resolvePressBubble,
 } from '../src/core'
 
 describe('核心配置模型', () => {
@@ -365,5 +366,51 @@ describe('核心配置模型', () => {
     expect(codes.some((x) => x.startsWith('unknown-field:/keyboard/background/foo'))).toBe(true)
     expect(codes).toContain('sound-path:/keyboard/qwerty/keys/q/sound')
     expect(codes).toContain('sound-ext:/keyboard/qwerty/keys/w/sound')
+  })
+})
+
+
+describe('布局外观与手势继承', () => {
+  it('局部布局继承 Gboard 气泡并保留配色和工具栏覆盖', () => {
+    const base = parseBaseConfig()
+    base.candidate_bar_icons = { toolbar_icons: { emoji: 'themes/base.png', clipboard: 'themes/clip.png' } }
+    const config = mergeConfigs(base, {
+      keyboard: { bubble: { shape: 'rounded', width: 72, text_size: 24, bold: false }, qwerty: { keys: { q: { press_bubble_text: '提示' } } } },
+      candidate_bar_icons: { toolbar_icons: { emoji: 'themes/custom.png' } },
+    })
+    const q = getKeyBinding(config, 'qwerty', 'q')!
+    expect(q.tap).toBe('q')
+    expect(config.keyboard.bubble.gap).toBe(4)
+    expect(config.candidate_bar_icons.toolbar_icons).toEqual({ emoji: 'themes/custom.png', clipboard: 'themes/clip.png' })
+    const bubble = resolvePressBubble(config, q, 'Q')
+    expect(bubble).toMatchObject({ shape: 'rounded', width: 72, text: '提示', textSize: 24, bold: false, tailRatio: 0 })
+    const patch = diffFromBase(base, config)
+    expect(patch.keyboard.qwerty.keys.q).toEqual({ press_bubble_text: '提示' })
+    const result = readXly(buildXly(stringifyConfigYaml(patch)).bytes)
+    expect(mergeConfigs(base, result.config)).toEqual(config)
+  })
+
+  it('下滑符号编辑与一致性同步使用已有方向并保护其他手势', () => {
+    const binding = { tap: 'q', swipe_up: { action: 'copy' }, swipe_down: '!', long_press: { values: ['?'] } }
+    expect(analyzeKeySymbols(binding).slot).toBe('swipe_down')
+    const edited = setKeySymbol(binding, '#')
+    expect(edited.binding?.swipe_up).toEqual({ action: 'copy' })
+    expect(edited.binding?.swipe_down).toBe('#')
+    expect(edited.binding?.long_press.values).toEqual(['#'])
+    const cfg = { keyboard: { qwerty: { keys: { q: binding } } } }
+    const synced = syncSymbolsInConfig(cfg)
+    expect(synced.config.keyboard.qwerty.keys.q.swipe_down).toBe('!')
+    expect(synced.config.keyboard.qwerty.keys.q.long_press.values).toEqual(['!'])
+    expect(setKeySymbol(binding, '#', { slot: 'swipe_up' }).changed).toBe(false)
+    const disabled = { keyboard: { symbol_swipe_direction: 'disabled', qwerty: { keys: { q: { long_press: { values: ['!'] } } } } } }
+    expect(syncSymbolsInConfig(disabled).changes).toEqual([])
+  })
+
+  it('气泡非法尺寸回退并校验，暗色颜色和按键气泡开关生效', () => {
+    const config = { keyboard: { bubble: { shape: 'circle', width: 999, background: 0xff123456, background_dark: 0xffabcdef } } }
+    expect(resolvePressBubble(config, {}, 'q', true)).toMatchObject({ width: 48, background: 0xffabcdef, circular: true })
+    expect(resolvePressBubble(config, { tap: { bubble: false } }, 'q').visible).toBe(false)
+    expect(resolvePressBubble({ keyboard: { bubble: { shape: 'none' } } }, {}, 'q').visible).toBe(false)
+    expect(validateConfig(config).warnings.some(w => w.path === '/keyboard/bubble/width')).toBe(true)
   })
 })

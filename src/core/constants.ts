@@ -14,6 +14,7 @@ export const KEY_STYLE_FIELDS = [
   'text_color_dark',
   'sound',
   'icon',
+  'press_bubble_text',
 ] as const
 
 export const KEY_BEHAVIOR_FIELDS = [
@@ -39,6 +40,8 @@ export const MAX_LONG_PRESS_VALUES = 16
 /** 键盘全局配置段（非布局段）。 */
 export const KEYBOARD_GLOBAL_KEYS = new Set([
   'actions',
+  'bubble',
+  'symbol_swipe_direction',
   'colors',
   'key',
   'shadow',

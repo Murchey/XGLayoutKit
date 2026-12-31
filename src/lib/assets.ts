@@ -140,13 +140,18 @@ export async function deleteStoredAsset(path: string): Promise<void> {
   })
 }
 
-export async function clearStoredAssets(): Promise<void> {
+export async function replaceStoredAssets(assets: AssetMap): Promise<void> {
   const db = await openDb()
   if (!db) return
   await new Promise<void>((resolve) => {
     try {
       const tx = db.transaction(STORE, 'readwrite')
-      tx.objectStore(STORE).clear()
+      const store = tx.objectStore(STORE)
+      store.clear()
+      for (const entry of Object.values(assets)) {
+        const bytes = entry.bytes.buffer.slice(entry.bytes.byteOffset, entry.bytes.byteOffset + entry.bytes.byteLength)
+        store.put({ path: entry.path, mime: entry.mime, bytes })
+      }
       tx.oncomplete = () => resolve()
       tx.onerror = () => resolve()
     } catch {

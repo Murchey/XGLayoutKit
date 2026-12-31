@@ -52,7 +52,7 @@ export function ValidationPanel({ validation, onJump, onUnifySymbols }: Props) {
         </span>
         {symbolMismatches.length && onUnifySymbols ? (
           <Button size="sm" variant="primary" onPress={onUnifySymbols} className="ml-auto">
-            统一上滑/长按符号（{symbolMismatches.length} 处）
+            统一划动/长按符号（{symbolMismatches.length} 处）
           </Button>
         ) : null}
       </div>
@@ -61,8 +61,7 @@ export function ValidationPanel({ validation, onJump, onUnifySymbols }: Props) {
         <div className="rounded-xl border border-amber-400/25 bg-amber-400/[0.08] px-3 py-2 text-xs text-amber-100">
           <div className="font-medium">符号一致性提示</div>
           <div className="mt-0.5 text-[11px] leading-relaxed text-amber-200/90">
-            本项目要求「上滑符号 = 长按符号」（长按为单符号的键位）。默认基座中 m 键上滑为「\」、长按为「、」，
-            建议点击「统一上滑/长按符号」以 swipe_up 为准同步长按首项（保留智能引号等特殊动作）。
+            单符号键位可按已配置的上滑或下滑方向同步长按首项，保留其他动作。
           </div>
         </div>
       ) : null}

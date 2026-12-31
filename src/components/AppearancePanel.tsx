@@ -5,6 +5,9 @@ import {
   type ConfigOp,
   BUILTIN_THEME_MAP,
   BUILTIN_SOUNDS,
+  BUBBLE_RANGES,
+  BUBBLE_SHAPES,
+  resolvePressBubble,
   buildXly,
   getAt,
   isPlainObject,
@@ -76,6 +79,10 @@ function today(): string {
   const d = new Date()
   const p = (n: number) => String(n).padStart(2, '0')
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+function cssArgb(color: number): string {
+  return `rgba(${color >>> 16 & 255}, ${color >>> 8 & 255}, ${color & 255}, ${(color >>> 24) / 255})`
 }
 
 function formatBytes(n: number): string {
@@ -470,6 +477,13 @@ function ImagePathField({
 
 export function AppearancePanel({ config, dispatch, assets, assetUrls, onAddAssetFiles, onPickAssetFile, onRemoveAsset, toast }: Props) {
   const getVal = (path: string) => getAt(config, toTokens(path))
+  const [toolbarId, setToolbarId] = useState('emoji')
+  const [bubbleKey, setBubbleKey] = useState('q')
+  const [bubbleDark, setBubbleDark] = useState(false)
+  const bubble = resolvePressBubble(config, config?.keyboard?.qwerty?.keys?.[bubbleKey], config?.keyboard?.qwerty?.keys?.[bubbleKey]?.press_bubble_text ?? config?.keyboard?.qwerty?.keys?.[bubbleKey]?.tap?.label ?? bubbleKey, bubbleDark)
+  const setField = (path: string, value: unknown) => dispatch([
+    value === undefined ? { op: 'remove', path } : { op: 'set', path, value },
+  ])
   const commitRaw = (path: string, text: string, type: FieldDef['type']): boolean => {
     const tokens = toTokens(path)
     const pointer = buildPointer(tokens)
@@ -722,6 +736,80 @@ export function AppearancePanel({ config, dispatch, assets, assetUrls, onAddAsse
 
   return (
     <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
+      <PanelCard title="按压气泡 keyboard.bubble" desc="颜色和尺寸留空时，继承 APP 的默认 Gboard 外观。">
+        <div className="mb-3">
+          <SelectField label="预览键位" value={bubbleKey} options={['q','a','z','space','comma','period'].map(id => ({ id, label: id }))} onChange={setBubbleKey} />
+        </div>
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <SelectField label="内置数字／标点划动方向" value={config?.keyboard?.symbol_swipe_direction ?? 'layout'}
+            options={[{ id: 'layout', label: '沿用键位默认' }, { id: 'up', label: '上滑' }, { id: 'down', label: '下滑' }, { id: 'disabled', label: '关闭' }]}
+            onChange={(v) => setField('/keyboard/symbol_swipe_direction', v)} />
+          <SelectField label="形状" value={config?.keyboard?.bubble?.shape ?? 'auto'}
+            options={BUBBLE_SHAPES.map((id, i) => ({ id, label: ['自动（默认）', '圆形', '独立圆角矩形', '连体圆角矩形', '关闭'][i] }))}
+            onChange={(v) => setField('/keyboard/bubble/shape', v)} />
+          <SelectField label="字重" value={String(config?.keyboard?.bubble?.bold ?? true)}
+            options={[{ id: 'true', label: '加粗' }, { id: 'false', label: '常规' }]}
+            onChange={(v) => setField('/keyboard/bubble/bold', v === 'true')} />
+          {Object.entries(BUBBLE_RANGES).map(([key, [min, max]], i) => (
+            <div key={key}>
+              <div className="mb-1 text-[11px] text-slate-400">{['宽度 / 圆形直径', '高度', '圆角', '键面间距', '尾部 / 键高', '阴影', '文字字号'][i]} · {min}–{max}</div>
+              <CommitInput value={config?.keyboard?.bubble?.[key] ?? ''} placeholder="继承默认"
+                onCommit={(v) => {
+                  const n = Number(v)
+                  if (v.trim() && (!Number.isFinite(n) || n < min || n > max)) return false
+                  setField(`/keyboard/bubble/${key}`, v.trim() ? n : undefined)
+                  return true
+                }} />
+            </div>
+          ))}
+          {['background', 'background_dark', 'text_color', 'text_color_dark'].map((key, i) =>
+            renderField({ key, label: ['背景（浅色）', '背景（深色）', '文字（浅色）', '文字（深色）'][i], type: 'color' }, '/keyboard/bubble'))}
+        </div>
+        <div className="mt-3 flex items-center gap-3">
+          <Button size="sm" variant="secondary" onPress={() => setBubbleDark(!bubbleDark)}>
+            {bubbleDark ? '深色示例' : '浅色示例'}
+          </Button>
+          {bubble.visible && <div aria-label="按压气泡示例" style={{
+            width: bubble.width, height: bubble.height + 40 * bubble.tailRatio,
+            paddingBottom: 40 * bubble.tailRatio, display: 'grid', placeItems: 'center',
+            borderRadius: bubble.circular ? '50%' : bubble.cornerRadius,
+            fontSize: bubble.textSize, fontWeight: bubble.bold ? 700 : 400,
+            backgroundColor: bubble.background === null ? (bubbleDark ? '#292a2d' : '#f1f3f4') : cssArgb(bubble.background),
+            color: bubble.textColor === null ? (bubbleDark ? '#e8eaed' : '#202124') : cssArgb(bubble.textColor),
+            boxShadow: bubble.shadow ? `0 ${bubble.shadow / 2}px ${bubble.shadow}px #0005` : undefined,
+            marginBottom: bubble.gap,
+          }}>{bubble.text}</div>}
+        </div>
+      </PanelCard>
+
+      <PanelCard title="候选栏与工具栏图标" desc="设置布局包中的浅色、深色资源。资源缺失时使用内置图标。">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          {(['logo', 'logo_dark'] as const).map((field, i) => <ImagePathField key={field}
+            label={i ? '候选栏标志（深色）' : '候选栏标志（浅色）'}
+            value={config?.candidate_bar_icons?.[field]}
+            onCommit={(v) => setField(`/candidate_bar_icons/${field}`, v)}
+            {...{ assetUrls, onPickAssetFile, toast }} />)}
+          {(['logo_background', 'toolbar_icon_tint'] as const).map((field, i) => <SelectField key={field}
+            label={i ? '工具栏图标随主题着色' : '标志使用圆形底色'}
+            value={String(config?.candidate_bar_icons?.[field] ?? false)}
+            options={[{ id: 'false', label: '关闭' }, { id: 'true', label: '开启' }]}
+            onChange={(v) => setField(`/candidate_bar_icons/${field}`, v === 'true')} />)}
+          <div className="sm:col-span-2">
+            <div className="mb-1 text-[11px] text-slate-400">工具栏按钮 ID（例如 emoji、clipboard、schema、hide_keyboard）</div>
+            <CommitInput value={toolbarId} onCommit={(v) => {
+              if (!/^[a-z][a-z0-9_]*$/.test(v.trim())) return false
+              setToolbarId(v.trim())
+              return true
+            }} />
+          </div>
+          {(['toolbar_icons', 'toolbar_icons_dark'] as const).map((field, i) => <ImagePathField key={`${field}-${toolbarId}`}
+            label={`${toolbarId}（${i ? '深色' : '浅色'}）`}
+            value={config?.candidate_bar_icons?.[field]?.[toolbarId]}
+            onCommit={(v) => setField(`/candidate_bar_icons/${field}/${toolbarId}`, v)}
+            {...{ assetUrls, onPickAssetFile, toast }} />)}
+        </div>
+      </PanelCard>
+
       <PanelCard title="元数据 metadata" desc="target: XimeGboard ≥ 1.5.0；app_version 建议保持 ≥1.5.0">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">{METADATA_FIELDS.map((f) => renderField(f, '/metadata'))}</div>
         <div className="mt-3">
